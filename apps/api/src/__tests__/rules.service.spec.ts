@@ -41,17 +41,38 @@ function makeService(): {
   rules: RepoStub;
   activityLogs: RepoStub;
   notifications: { notifyAdmins: jest.Mock };
+  engine: { ensureMaDepletedLabels: jest.Mock };
+  statuses: RepoStub;
+  users: RepoStub;
 } {
   const rules = repoStub();
   const activityLogs = repoStub();
   // board-wide rule-change alerts — assert they fire, never let them throw
   const notifications = { notifyAdmins: jest.fn().mockResolvedValue(undefined) };
+  const engine = {
+    ensureMaDepletedLabels: jest.fn().mockResolvedValue(undefined),
+  };
+  // rule-title regeneration reads six reference lists — stubs return empty
+  // maps unless a test seeds them, so existing DTO assertions stay unchanged
+  const statuses = repoStub();
+  const positions = repoStub();
+  const priorities = repoStub();
+  const categories = repoStub();
+  const labels = repoStub();
+  const users = repoStub();
   const service = new RulesService(
     rules as unknown as never,
     activityLogs as unknown as never,
     notifications as unknown as never,
+    engine as unknown as never,
+    statuses as unknown as never,
+    positions as unknown as never,
+    priorities as unknown as never,
+    categories as unknown as never,
+    labels as unknown as never,
+    users as unknown as never,
   );
-  return { service, rules, activityLogs, notifications };
+  return { service, rules, activityLogs, notifications, engine, statuses, users };
 }
 
 /** The actor every CRUD call now carries (controller builds it from the JWT). */
@@ -104,6 +125,32 @@ describe("RulesService", () => {
       expect(rules.find).toHaveBeenCalledWith(
         expect.not.objectContaining({ relations: expect.anything() }),
       );
+    });
+
+    it("regenerates titles from current reference names (renamed status)", async () => {
+      const { service, rules, statuses } = makeService();
+      rules.find.mockResolvedValue([
+        ruleRecord({
+          id: 235,
+          // the snapshot frozen when the status was still called "Review"
+          name: "การ์ดในสถานะ Review ที่ค้างอยู่เกิน 7 วัน → แจ้งเตือน",
+          triggerKey: "board.policy",
+          templateKey: "stale_in_status",
+          conditions: [
+            { field: "status", operator: "=", value: "7", position: 0 },
+            { field: "days", operator: "=", value: "7", position: 1 },
+          ],
+        }),
+      ]);
+      statuses.find.mockResolvedValue([{ id: 7, name: "กรอกเวลาจริง" }]);
+
+      const [dto] = await service.findAll();
+
+      expect(dto.name).toContain("กรอกเวลาจริง");
+      expect(dto.name).not.toContain("Review");
+      // findOne still echoes the stored name verbatim (API contract for edits)
+      rules.findOne.mockResolvedValue(ruleRecord({ id: 235, name: "Stored snapshot" }));
+      expect((await service.findOne(235)).name).toBe("Stored snapshot");
     });
 
     it("throws NotFoundException for a missing rule", async () => {

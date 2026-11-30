@@ -345,6 +345,40 @@ export class AppsService {
   }
 
   /**
+   * คู่ที่ "MA หมด" อยู่ตอนนี้ (batch สำหรับการ์ดบอร์ด) — ใช้ latch
+   * `app_companies.ma_notified_at` ของ**แถวล่าสุดของคู่** ตัวเดียวกับที่
+   * `MaUsageService.checkAndNotify()` stamp ตอนกระดิ่งดังและล้างตอนชั่วโมง
+   * กลับมา จึงตรงกับสถานะ "หมด/ไม่หมด" โดยไม่ต้องคำนวณใช้ไปซ้ำ · query
+   * เดียวต่อหน้า เหมือน `daysLeftForPairs()` · fail-open ทุกกรณี: ไม่มีคู่/
+   * สัญญาถูกยกเลิก/lookup พัง → ไม่มี key นั้นในผลลัพธ์ (การ์ดไม่ได้ป้าย)
+   */
+  async maDepletedPairs(
+    pairs: Array<{ appId: number | null; companyId: number | null }>,
+  ): Promise<Set<string>> {
+    const valid = pairs.filter(
+      (pair): pair is { appId: number; companyId: number } =>
+        pair.appId != null && pair.companyId != null,
+    );
+    if (valid.length === 0) return new Set();
+    const rows = await this.appCompanies.find({
+      where: valid.map((pair) => ({ appId: pair.appId, companyId: pair.companyId })),
+      order: { id: "ASC" },
+    });
+    const latest = new Map<string, AppCompany>();
+    for (const row of rows) {
+      const key = `${row.appId}:${row.companyId}`;
+      const prev = latest.get(key);
+      if (!prev || row.id > prev.id) latest.set(key, row);
+    }
+    const out = new Set<string>();
+    for (const [key, row] of latest) {
+      if (row.cancelledAt != null || row.maNotifiedAt == null) continue;
+      out.add(key);
+    }
+    return out;
+  }
+
+  /**
    * สร้าง "ชื่อแอป" อย่างเดียว — หน้าที่ของแท็บแอปใน `/master-data`
    * (ข้อมูลระบบเพิ่มทีหลังผ่าน `addRecord()` ที่ `/systems`)
    */

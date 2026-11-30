@@ -8,6 +8,7 @@ import { Repository } from "typeorm";
 import { Category } from "./entities/category.entity";
 import { Issue } from "../issues/entities/issue.entity";
 import { paginateTotal, PaginationParams } from "../../common/pagination";
+import { RuleNameRefreshService } from "../rules/rule-name-refresh.service";
 
 @Injectable()
 export class CategoriesService {
@@ -16,6 +17,7 @@ export class CategoriesService {
     private readonly categories: Repository<Category>,
     @InjectRepository(Issue)
     private readonly issues: Repository<Issue>,
+    private readonly ruleNames: RuleNameRefreshService,
   ) {}
 
   async findAll(params: PaginationParams) {
@@ -56,6 +58,7 @@ export class CategoriesService {
     if (!category) {
       throw new NotFoundException(`Category with id ${id} not found`);
     }
+    const previousName = category.name;
     if (data.name !== undefined) {
       const existing = await this.categories.findOne({ where: { name: data.name } });
       if (existing && existing.id !== id) {
@@ -64,6 +67,7 @@ export class CategoriesService {
       category.name = data.name;
     }
     await this.categories.save(category);
+    if (category.name !== previousName) await this.ruleNames.refresh("category", id);
     return {
       id: category.id,
       name: category.name,
@@ -102,6 +106,7 @@ export class CategoriesService {
       );
     }
     await this.categories.delete(id);
+    await this.ruleNames.refresh("category", id);
     return { deleted: true };
   }
 }

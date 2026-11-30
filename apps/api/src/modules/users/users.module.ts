@@ -8,11 +8,17 @@ import { Role } from "../roles/entities/role.entity";
 import { Company } from "../companies/entities/company.entity";
 import { PermissionsModule } from "../permissions/permissions.module";
 import { RolesModule } from "../roles/roles.module";
+import { RuleNamesModule } from "../rules/rule-names.module";
 
 @Module({
   // Company is here so `create`/`update` can verify a submitted `company_id`
   // actually exists (a stale id would otherwise reach the FK and explode as a 500)
-  imports: [TypeOrmModule.forFeature([User, Position, Role, Company]), PermissionsModule, RolesModule],
+  imports: [
+    TypeOrmModule.forFeature([User, Position, Role, Company]),
+    PermissionsModule,
+    RolesModule,
+    RuleNamesModule,
+  ],
   controllers: [UsersController],
   providers: [UsersService],
   exports: [UsersService],

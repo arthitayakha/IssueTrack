@@ -8,6 +8,7 @@ import { Repository } from "typeorm";
 import { IssuePriority } from "./entities/issue-priority.entity";
 import { Issue } from "../issues/entities/issue.entity";
 import { paginateTotal, PaginationParams } from "../../common/pagination";
+import { RuleNameRefreshService } from "../rules/rule-name-refresh.service";
 
 @Injectable()
 export class IssuePrioritiesService {
@@ -16,6 +17,7 @@ export class IssuePrioritiesService {
     private readonly issuePriorities: Repository<IssuePriority>,
     @InjectRepository(Issue)
     private readonly issues: Repository<Issue>,
+    private readonly ruleNames: RuleNameRefreshService,
   ) {}
 
   async findAll(params: PaginationParams) {
@@ -76,6 +78,7 @@ export class IssuePrioritiesService {
     if (!priority) {
       throw new NotFoundException(`Priority with id ${id} not found`);
     }
+    const previousName = priority.name;
     if (data.name !== undefined) {
       const existing = await this.issuePriorities.findOne({ where: { name: data.name } });
       if (existing && existing.id !== id) {
@@ -86,6 +89,7 @@ export class IssuePrioritiesService {
     if (data.description !== undefined) priority.description = data.description;
     if (data.sortOrder !== undefined) priority.sortOrder = data.sortOrder;
     await this.issuePriorities.save(priority);
+    if (priority.name !== previousName) await this.ruleNames.refresh("priority", id);
     return {
       id: priority.id,
       name: priority.name,
@@ -126,6 +130,7 @@ export class IssuePrioritiesService {
       );
     }
     await this.issuePriorities.delete(id);
+    await this.ruleNames.refresh("priority", id);
     return { deleted: true };
   }
 }

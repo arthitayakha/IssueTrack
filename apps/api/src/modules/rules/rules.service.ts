@@ -13,6 +13,14 @@ import { Rule, type RuleConditionEntry } from "./entities/rule.entity";
 import { ActivityLog } from "../activity-logs/entities/activity-log.entity";
 import type { ActorInfo } from "../activity-logs/activity-logs.service";
 import { NotificationsService } from "../notifications/notifications.service";
+import { RulesEngineService } from "./rules-engine.service";
+import { RuleNameResolver } from "./rule-name-resolver";
+import { IssueStatus } from "../issue-statuses/entities/issue-status.entity";
+import { Position } from "../positions/position.entity";
+import { IssuePriority } from "../issue-priorities/entities/issue-priority.entity";
+import { Category } from "../categories/entities/category.entity";
+import { Label } from "../labels/entities/label.entity";
+import { User } from "../auth/entities/user.entity";
 
 /** Shape of the body the wizard sends (create and update share it). */
 export interface RuleInput {
@@ -37,9 +45,46 @@ export class RulesService {
     @InjectRepository(ActivityLog)
     private readonly activityLogs: Repository<ActivityLog>,
     private readonly notifications: NotificationsService,
+    // saving/enabling an `ma.depleted → add_label` rule must tag cards that
+    // were ALREADY depleted before the rule existed
+    private readonly engine: RulesEngineService,
+    // reference lists for live rule-title regeneration — the stored `name`
+    // is a snapshot, so a renamed status must not keep showing its old name
+    @InjectRepository(IssueStatus) private readonly statuses: Repository<IssueStatus>,
+    @InjectRepository(Position) private readonly positions: Repository<Position>,
+    @InjectRepository(IssuePriority) private readonly priorities: Repository<IssuePriority>,
+    @InjectRepository(Category) private readonly categories: Repository<Category>,
+    @InjectRepository(Label) private readonly labels: Repository<Label>,
+    @InjectRepository(User) private readonly users: Repository<User>,
   ) {}
 
-  private toDto(rule: Rule): RuleDto {
+  private async loadNameResolver(): Promise<RuleNameResolver> {
+    return RuleNameResolver.load({
+      statuses: this.statuses,
+      positions: this.positions,
+      priorities: this.priorities,
+      categories: this.categories,
+      labels: this.labels,
+      users: this.users,
+    });
+  }
+
+  /** Backfill the real label after an MA rule is saved or toggled on. */
+  private backfillMaLabels(rule: Pick<Rule, "triggerKey" | "actionKey" | "isActive">): void {
+    if (!rule.isActive || rule.triggerKey !== "ma.depleted" || rule.actionKey !== "issue.add_label") {
+      return;
+    }
+    void this.engine.ensureMaDepletedLabels().catch((error) => {
+      this.logger.warn(`ma-depleted label backfill failed: ${(error as Error).message}`);
+    });
+  }
+
+  /**
+   * `resolver` is passed by `findAll()` so the six reference lists are read
+   * once per request, not once per rule. Other reads keep the stored name —
+   * create/update responses must echo back exactly what the caller saved.
+   */
+  private toDto(rule: Rule, resolver?: RuleNameResolver): RuleDto {
     const conditions: RuleConditionDto[] = [...(rule.conditions ?? [])]
       .sort((a, b) => a.position - b.position)
       .map((c) => ({
@@ -50,7 +95,7 @@ export class RulesService {
       }));
     return {
       id: rule.id,
-      name: rule.name,
+      name: resolver ? resolver.nameFor(rule) : rule.name,
       triggerKey: rule.triggerKey,
       templateKey: rule.templateKey,
       category: rule.category ?? "",
@@ -66,8 +111,14 @@ export class RulesService {
   }
 
   async findAll(): Promise<RuleDto[]> {
-    const rules = await this.rules.find({ order: { createdAt: "DESC" } });
-    return rules.map((rule) => this.toDto(rule));
+    const [rules, resolver] = await Promise.all([
+      this.rules.find({ order: { createdAt: "DESC" } }),
+      this.loadNameResolver(),
+    ]);
+    // regenerate titles from current reference names: renaming a status in
+    // master-data must update every rule that mentions it, even an old row
+    // whose stored snapshot still says "Review"
+    return rules.map((rule) => this.toDto(rule, resolver));
   }
 
   async findOne(id: number): Promise<RuleDto> {
@@ -186,6 +237,7 @@ export class RulesService {
       createdBy: actor.actorId,
     });
     const saved = await this.rules.save(rule);
+    this.backfillMaLabels(saved);
     await this.logRuleAction("rule.created", saved.id, saved.name, actor);
     await this.notifyRuleChange("rule_created", saved.id, saved.name, actor);
     return this.findOne(saved.id);
@@ -225,6 +277,7 @@ export class RulesService {
     existing.isActive = input.isActive ?? existing.isActive;
     existing.stopOnError = input.stopOnError ?? existing.stopOnError;
     await this.rules.save(existing);
+    this.backfillMaLabels(existing);
 
     await this.logRuleAction("rule.updated", id, existing.name, actor);
     await this.notifyRuleChange("rule_updated", id, existing.name, actor);
@@ -235,6 +288,7 @@ export class RulesService {
     const existing = await this.rules.findOne({ where: { id } });
     if (!existing) throw new NotFoundException(`Rule ${id} not found`);
     await this.rules.update(id, { isActive });
+    this.backfillMaLabels({ ...existing, isActive });
     await this.logRuleAction("rule.updated", id, existing.name, actor);
     await this.notifyRuleChange("rule_updated", id, existing.name, actor);
     return this.findOne(id);

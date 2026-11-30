@@ -173,6 +173,13 @@ export interface BoardIssue {
    * (ไม่ส่ง/older API = ไม่ใกล้หมดอายุ = fail open)
    */
   contractDaysLeft?: number | null;
+  /**
+   * ป้ายกำกับ (master-data) ที่กฎ `ma.depleted → issue.add_label` เลือกไว้ —
+   * เซิร์ฟเวอร์ส่งเฉพาะตอนคู่แอป×ผู้แจ้งกำลัง "MA หมด" และกฎยัง active ·
+   * ข้อความ/สีมาจาก label จริง ไม่มีข้อความหรือสีฮาร์ดโค้ดฝั่งเว็บ
+   * (`null`/ไม่ส่ง = ไม่โชว์ป้าย = fail open)
+   */
+  maDepletedLabel?: { id: number; name: string; color: string } | null;
   /** An active start-timer rule covers this card's status (computed). */
   timerRuleApplies?: boolean;
   /** "Actual fix time" field states: editable now / shown at least once. */

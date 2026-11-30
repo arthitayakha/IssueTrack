@@ -86,6 +86,15 @@ export const theme = createTheme({
       dark: "#e8f4fc",
     },
   },
+  /**
+   * One font for the whole app — a Trello-like system sans stack (no external
+   * font download, Thai still renders on Windows via Segoe UI). Components
+   * that need monospace (timers) keep their own explicit `fontFamily`.
+   */
+  typography: {
+    fontFamily:
+      'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+  },
   custom: {
     loginGradient:
       "linear-gradient(180deg, #a8d4f0 0%, #c9e6f7 45%, #e8f4fc 100%)",

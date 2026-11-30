@@ -156,9 +156,33 @@ export const RULE_TRIGGER_CATEGORIES: RuleTriggerCategoryDef[] = [
   { key: "timing", label: { th: "จับเวลา", en: "Time Tracking" } },
   // display policies — "when the board lists cards", never fired as an event
   { key: "board_policy", label: { th: "บอร์ด", en: "Board" } },
+  // MA exhaustion is charged outside the card lifecycle: the bell fires it
+  // after a time entry, so a rule can tag the card with a master-data label.
+  { key: "ma", label: { th: "MA & สัญญา", en: "MA & Contracts" } },
 ];
 
 export const RULE_TRIGGERS: RuleTriggerDef[] = [
+  /**
+   * Fired by `MaUsageService.checkAndNotify()` right after the MA-depleted
+   * bell/email (once per exhaustion episode). It has no conditions — the
+   * trigger itself IS the condition — and its job is to let an admin attach
+   * a master-data label (action `issue.add_label`) so the board can show that
+   * label's own name/colour on the card. Nothing here names a label.
+   */
+  {
+    key: "ma.depleted",
+    category: "ma",
+    phase: "mvp",
+    label: { th: "MA หมดแล้ว", en: "MA exhausted" },
+    fields: [],
+    templates: [
+      {
+        key: "ma_depleted_any",
+        text: { th: "เมื่อ MA ของสัญญาหมด", en: "When the contract's MA runs out" },
+        slots: [],
+      },
+    ],
+  },
   {
     key: "issue.moved",
     category: "card_move",
@@ -341,24 +365,25 @@ export const RULE_ACTIONS: RuleActionDef[] = [
   },
   {
     // the same shape as `issue.move_step_only`: a switch read before the move,
-    // not a per-event action. The gated column lives in `actionConfig.status`
-    // (not in the trigger's conditions) so the board's drop preview and the
-    // server's check in `IssuesService.move()` read one source, and admins can
-    // repoint the gate at another status — or pause it — from the rules list.
+    // not a per-event action. The gated column is picked in STEP ① ("เมื่อการ์ด
+    // ถูกย้ายไปยัง …") so the wizard has a single status dropdown; the same
+    // parser feeds the board's drop preview and `IssuesService.move()`. Rules
+    // seeded before that change kept their status in `actionConfig.status` —
+    // the parser still falls back to it so the existing gate does not vanish.
     key: "issue.require_task_type",
     category: "card",
     status: "supported",
     label: { th: "บังคับเลือกประเภทงานก่อนลาก", en: "Require a task type before moving" },
     description: {
-      th: "เปิดกฎนี้แล้วการ์ดในสถานะที่เลือกจะลากไปสถานะไหนไม่ได้เลย จนกว่าจะเลือกประเภทงาน (บั๊ก / MA / Requirement) ที่รายละเอียดการ์ด — เลือกสถานะด้านล่างเพื่อกำหนดว่าคอลัมน์ไหนถูกบังคับ, pause กฎเมื่อไหร่ก็ลากได้ตามเดิม",
-      en: "While this rule is on, cards in the chosen status cannot be dragged anywhere until a task type (Bug / MA / Requirement) is set in the card detail — pick the status below to choose which column is gated; pause the rule to drag freely again",
+      th: "เปิดกฎนี้แล้วการ์ดในสถานะที่เลือกในขั้นที่ ① จะลากไปสถานะไหนไม่ได้เลย จนกว่าจะเลือกประเภทงาน (บั๊ก / MA / Requirement) ที่รายละเอียดการ์ด — pause กฎเมื่อไหร่ก็ลากได้ตามเดิม",
+      en: "While this rule is on, cards in the status picked in step ① cannot be dragged anywhere until a task type (Bug / MA / Requirement) is set in the card detail — pause the rule to drag freely again",
     },
-    configSchema: { status: { type: "status", required: true } },
+    // No configSchema — the status comes from step ①'s condition.
   },
   {
     // A read-at-delete-time switch, not an event reaction: the status where a
-    // customer may PERMANENTLY delete their own card lives in `actionConfig`
-    // (the same shape as `issue.require_task_type`) so the board's delete
+    // customer may PERMANENTLY delete their own card is picked in STEP ① (the
+    // `to_status` condition), like the task-type gate, so the board's delete
     // button and `IssuesService.remove()` can never disagree. Pause the rule
     // (or have none) and the entry column is used again — fail-safe. The
     // permission itself stays `issue.delete`; this only picks the status.
@@ -701,6 +726,9 @@ export const RULE_ACTION_RECOMMENDATIONS: Record<string, string[]> = {
   "board.policy": ["issue.notify_stale", "issue.hide_from_board"],
   "work_session.started": ["issue.set_time", "issue.add_label"],
   "work_session.stopped": ["issue.set_time"],
+  // the whole point of the trigger: tag the card with the label the admin
+  // picked in master data (no label name/id is baked into code)
+  "ma.depleted": ["issue.add_label"],
 };
 
 export function getRecommendedActions(triggerKey: string | null): string[] {
@@ -802,6 +830,45 @@ export function buildRuleSentence(
     text.replace(/\{(\w+)\}/g, (_m, name: string) => replacements.get(name) ?? `{${name}}`);
 
   return { th: render(template.text.th), en: render(template.text.en) };
+}
+
+/**
+ * The rule title shown in the list and stored on create/edit. It is a plain
+ * snapshot string — the API can regenerate it from the rule's *live* reference
+ * names so renaming a status/position/priority/category/user updates every
+ * rule that mentions it (see `buildRuleNameResolver` on the API side).
+ *
+ * The wizard passes its own i18n fallbacks; the defaults match the Thai
+ * messages so a server-side regeneration can never invent a different wording.
+ */
+export interface BuildRuleNameInput {
+  triggerKey: string;
+  templateKey: string | null;
+  conditions: Array<{ field: string; value: unknown }>;
+  actionKey: string;
+  actionConfig?: Record<string, unknown> | null;
+  resolveValue: (field: string, value: unknown) => string;
+  fallbackWhen?: string;
+  fallbackThen?: string;
+}
+
+export function buildRuleName(input: BuildRuleNameInput): string {
+  const trigger = getTriggerByKey(input.triggerKey);
+  const sentence = buildRuleSentence(
+    input.triggerKey,
+    input.templateKey,
+    input.conditions as RuleCondition[],
+    input.resolveValue,
+  );
+  const when =
+    sentence.th || trigger?.label.th || input.fallbackWhen || "ยังไม่ได้เลือกเหตุการณ์";
+  const action = getActionByKey(input.actionKey);
+  const reason = input.actionConfig?.reason;
+  const then = action
+    ? `${action.label.th}${reason ? ` (${String(reason)})` : ""}`
+    : input.fallbackThen || "ยังไม่ได้เลือกการกระทำ";
+  const name = `${when} → ${then}`;
+  return name.length > 150 ? `${name.slice(0, 147)}…` : name;
 }
 
 function asArray(value: unknown): unknown[] {

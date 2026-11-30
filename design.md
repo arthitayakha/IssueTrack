@@ -101,7 +101,7 @@ category.view, board.view
 | `work_sessions` | id, issue_id, programmer_id, started_at, ended_at, duration | module ยังเป็น stub |
 | `comments` | id, issue_id, user_id, comment | module stub |
 | `attachments` | id, issue_id, uploaded_by, file_name, file_path, file_type, file_size | module stub |
-| `notifications` | id, user_id, issue_id, actor_id, context, link, title, type, **priority** | อ่าน = ลบ (ไม่มี `message` / `is_read` / `is_archived` / `actor_name`); `priority` = high/medium/low (migration `1829`) |
+| `notifications` | id, user_id, issue_id, app_id, company_id, actor_id, context, link, title, type, **priority**, is_read, read_at | **อ่าน = UPDATE** (`is_read` / `read_at` — migration `1840` เอากลับมาหลัง `1804` ตัดทิ้ง) แถวยังอยู่ใน DB; `type` คือ action ที่โค้ดเขียนตอนเกิดเหตุ; ไม่มี `message` / `is_archived` / `actor_name`; `priority` = high/medium/low (migration `1829`) |
 | `activity_logs` | id, actor_id, action, board_id, entity_id, detail | ชื่อ/บทบาท join จาก `users`+`roles` ตอนอ่าน |
 
 ### ความสัมพันธ์
@@ -312,15 +312,38 @@ category.view, board.view
 
 - คอลัมน์สำคัญอ้าง **status id** (1/2/3/4) แบบเดียวกับ `RECEIVED_STATUS_ID` — ชื่อสถานะเปลี่ยนได้ id ไม่ขยับ
 - การลากทั่วไปไม่แจ้งแอดมินอีกแล้ว (เดิมทุกการลาก spam กล่องแอดมิน ~58 แถว)
-- ทุก type ต้องมี label ใน `src/messages/th.json` + `en.json` (key `Notifications.actions.*`) และ `actionLabels` ใน `notification-popover.tsx` (หน้า `[locale]/notifications/page.tsx` เป็น redirect stub แล้ว — actionLabels เหลือที่เดียว) — test key-parity ใน `rules-registry.spec.ts` บังคับว่า key ตรงกันระหว่าง th/en
+- ทุก type ต้องมี label ใน `src/messages/th.json` + `en.json` (key `Notifications.actions.*`) — ฝั่งเว็บอ่านผ่าน `getActionLabels()` ใน `apps/web/src/lib/notification-format.ts` (ใช้ร่วมกันระหว่าง popover กับ live toast; หน้า `[locale]/notifications/page.tsx` เป็น redirect stub แล้ว) — test key-parity ใน `rules-registry.spec.ts` บังคับว่า key ตรงกันระหว่าง th/en
+
+### action มาจากไหน — โค้ดเขียนลง DB แล้วอ่านกลับมาแสดง (อัปเดต 2026-11-30)
+
+**แหล่งกำเนิดคือโค้ด ไม่ใช่หน้าเว็บและไม่ใช่ผู้ใช้พิมพ์** — `NotificationsService.notify()` เขียน `type: input.action` ลงแถว `notifications` ทุกครั้ง; ค่ามาจาก union `NotificationAction` (ค่าคงที่) ที่ backend เลือก**ตอนเกิดเหตุ** เช่น `IssuesService.move()` → `notifyStatusChange()` → `case 4` → `"completed"` · `toResponse()` แปลงคอลัมน์เดียวกันเป็น `action: n.type` ใน**ทุก** payload (กล่องเข้า / ประวัติ / SSE) จึงเป็นตัวเดียวกันคนละชื่อ: **`type` ใน DB ↔ `action` ใน JSON** · หน้าเว็บมีแค่ `getActionLabels()` (`lib/notification-format.ts`) แปล key `Notifications.actions.*` (th/en) ค่าที่ไม่มี key โชว์ตัวดิบ
+
+**ประโยคจำไปพรีเซ็น:** *โค้ดสร้าง action → เขียนลง `notifications.type` → API อ่านกลับมาเป็น `action` → เว็บแปลเป็นภาษาไทยโชว์* · **แก้สตริงในโค้ดมีผลเฉพาะแถวใหม่** แถวเก่ายังเก็บค่าที่เคยเขียนไว้ (ตัวอย่างที่เห็นใน DB: `created` / `commented` / `moved` / `rule_created` — แถว `rule_created` มี `issue_id = NULL` เพราะเป็นแถวระบบ ไม่ผูกงาน)
+
+| ฟิลด์บนจอ | มาจากไหน |
+|---|---|
+| `action` | **อยู่ใน DB** (คอลัมน์ `type`) — โค้ดแปะตอนเกิดเหตุ หลังจากนั้นไม่มีใครแก้ |
+| `target` | **อยู่ใน DB** (คอลัมน์ `title` — snapshot ชื่อตอนเกิดเหตุ) |
+| `context` / `link` / `priority` / `isRead` / `readAt` | **อยู่ใน DB** |
+| `actorName` | ❌ ไม่ได้เก็บไว้ — join จาก `users` ตอนอ่าน (อาจเป็น `null` ถ้าบัญชีถูกลบ) |
+| คำว่า "เสร็จสิ้น" / "ย้ายสถานะของ" | ❌ ไม่ได้อยู่ใน DB — อยู่ใน `th.json` / `en.json` |
+
+**ของจริง 3 จุดที่โชว์** (ไม่มีหน้า inbox เต็ม — `/notifications` เป็น redirect stub):
+1. **ตัวเลขบนกระดิ่ง** — `GET /notifications/count` poll ทุก 10 วิ (single-flight กันยิงซ้ำ)
+2. **กล่องเข้าตอนกดกระดิ่ง** — `notification-popover.tsx`: `GET /notifications?page=&limit=` (20/หน้า, กด "ดูเพิ่มเติม") อ่านแล้ว `PATCH /notifications/:id/read` → แถวหายจากกล่องแต่ยังอยู่ใน DB (`GET /notifications/read` ดึงประวัติกลับมาได้)
+3. **toast สดมุมขวาบน** — `GET /notifications/stream` (SSE อ่านด้วย `fetch()` + ReadableStream เพราะ EventSource ตั้ง JWT header ไม่ได้) รับแถวใหม่ + event `read`/`read-all` ให้ tab อื่นลบแถวทันที; `incoming-toast.tsx` อยู่ 5 วิ หยุดเมื่อ hover
+
+**ลิงก์ปลายทาง** อยู่ที่ `lib/notification-link.ts`: งาน → `/boards?issue=<id>`, สัญญา → `/systems?app=&company=`, ที่เหลือ `/boards` — **เปิดแท็บเดียวเสมอ** (แท็บใหม่ไม่มี token → เด้ง `/login`)
+
+**นโยบายผู้รับ** อยู่ที่ `NotificationsService` (`notifyIssueEvent()` / `notifyStatusChange()` / `notifyAssignmentChange()` / `contractRecipients()`) ใช้ร่วมกันทั้งการลากมือและ rules engine → ข้อความเหมือนกันเป๊ะ; ข้ามคนกระทำ + dedupe + `notify()` ไม่เคย throw (ความสำคัญเป็น best-effort); **ความสำคัญ**ยังคุมรอบเตือนซ้ำ 09:00 ใน `NotificationRepeatsService` (สูงทุกวันไม่จำกัด / กลางอีก 4 วัน / ต่ำอีก 2 ครั้ง) แต่**ไม่ได้ใช้เรียงลำดับและไม่มี chip สีแล้ว** — กล่องเข้าเรียงใหม่สุดก่อน
 
 ### ความสำคัญของแจ้งเตือน (สูง/กลาง/ต่ำ) (อัปเดต 2026-11-18)
 
-- **`notifications.priority`** (`high`/`medium`/`low`, CHECK + default `medium`, migration `1829000000000`) ขับ 2 อย่าง: **ลำดับเรียง**ในกล่องเข้า (สูง→กลาง→ต่ำ แล้วใหม่สุดก่อน — ต้อง CASE rank เพราะ varchar เรียง alphabetical `high < low < medium` ผิดทิศ; ใช้ `.limit/.offset` **ไม่ใช่** `.take/.skip` เพราะ take/skip + join จะเข้าโหมด pagination 2 รอบของ TypeORM ที่อ่าน `CASE n.priority` เป็น alias `"CASE n"` แล้ว throw), และ **สี Chip** (แดง/เหลือง/เทา จากพาเลตต์ธีม ทั้ง popover + หน้า inbox)
+- **`notifications.priority`** (`high`/`medium`/`low`, CHECK + default `medium`, migration `1829000000000`) ตอนนี้ขับแค่ **ความถี่เตือนซ้ำ** 09:00 (`NotificationRepeatsService`: สูงทุกวันไม่จำกัดจน Resolve / กลางอีก 4 วัน / ต่ำอีก 2 ครั้งวันเว้นวัน) — **ลำดับกล่องเข้า = ใหม่สุดก่อน** (`created_at DESC, id DESC` ใน `list()`; ประวัติใช้ `read_at DESC`) และ **chip สีความสำคัญถูกถอดออก** จาก popover กับ toast ตามคำสั่งผู้ใช้ (ค่าความสำคัญคงอยู่ฝั่ง server) · `list()` ยังใช้ `.limit/.offset` **ไม่ใช่** `.take/.skip` เพราะ take/skip + join จะเข้าโหมด pagination 2 รอบของ TypeORM และอาจอ่าน expression ใน ORDER BY เป็น alias แล้ว throw · `stale` ไม่เข้าสายซ้ำเพราะ `StaleCardsService` ยิงรายวันอยู่แล้ว
 - **ที่มาของค่า** (`NotificationsService.notify()`): การ์ดที่ผูก `issue_id` → ยืม `issues.priority_id` แปลงจาก **ชื่อ** (`issue_priorities.name` — ชุดเดียวกับ `PRIORITY_COLORS` ฝั่งบอร์ด; Critical/High→สูง, Medium→กลาง, Low→ต่ำ, ไม่รู้จัก→กลาง, แปลงครั้งเดียวต่อ event ไม่ใช่ต่อผู้รับ) · ชนิดระบบ → hardcode `FIXED_PRIORITY`: 🔴 `ma_depleted`/`app_expired` · 🟡 `app_expiring` · ⚪ `rule_*` · ไม่มีอะไรเลย → กลาง — **ไม่มีตาราง config ไม่มี UI ตั้งค่า** (ข้อตกลง: แก้ทีหลัง = แก้โค้ด)
 - **เตือนรายวันถูกถอดออกทั้งหมด** (ข้อสรุปจากผู้ใช้: *"ไม่ต้องมีก็ได้"* — 2026-11-18): `DailyReminderService` (cron 09:00 ที่โพสต์แถว `"N รายการยังไม่อ่าน"` วันละ 1 แถว/คน), `PATCH /auth/profile/reminder`, แถวสวิตซ์ใน `profile-dialog.tsx`, คอลัมน์ `users.daily_reminder_enabled` และ action `daily_digest` ถูกลบหมด · migration **`1832000000000-DropDailyReminder`** ลบ**แถว `type = 'daily_digest'` ที่ค้างอยู่ทั้งหมด**ด้วย (ข้อความ nag ที่ยังไม่อ่าน + `link: null` — ไม่มีอะไรสร้างมันอีกแล้ว) แล้วค่อย drop คอลัมน์; `down()` คืนได้แค่คอลัมน์ แถวกู้ไม่ได้ · **ไม่กระทบอย่างอื่น**: sweep 09:00 ตัวอื่น (`stale-cards.service` / `app-expiry.service`), แถวแจ้งเตือนปกติ, เมล milestone — ไม่เคยพึ่งสวิตซ์นี้ · key i18n `Settings.dailyReminder`/`dailyReminderHint` + `Notifications.actions.daily_digest` ไม่ใช้แล้วแต่**เก็บไว้** (keep-unused-keys)
 - **UI**: ไม่เหลืออะไรใน popup โปรไฟล์ — แถว "แจ้งเตือนรายวัน" ถูกถอดพร้อม `Switch` และ `toggleReminder()`; popover ไม่ต้องรู้จัก `daily_digest` อีกต่อไป (label / `isSystemRow` / no-navigate ถูกลบ)
-- เทสต์: `notifications.service.spec.ts` (priority สืบทอด/fix map/fail-open/ CASE order — เคส "explicit priority ชนะ map" เปลี่ยนจาก `daily_digest` เป็น `ma_depleted`) · `daily-reminder.service.spec.ts` **ถูกลบไปพร้อม service** · e2e ยัง assert `priority` ใน payload
+- เทสต์: `notifications.service.spec.ts` (priority สืบทอด/fix map/fail-open/ เรียงใหม่สุดก่อน — เคส "explicit priority ชนะ map" เปลี่ยนจาก `daily_digest` เป็น `ma_depleted`) · `daily-reminder.service.spec.ts` **ถูกลบไปพร้อม service** · e2e ยัง assert `priority` ใน payload
 
 ---
 

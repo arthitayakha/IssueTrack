@@ -232,6 +232,10 @@ function makeService(
     issues as unknown as never,
     { findOne: jest.fn() } as unknown as never,
     { notifyMaDepleted: jest.fn() } as unknown as never,
+    {
+      evaluate: jest.fn().mockResolvedValue(undefined),
+      ensureMaDepletedLabels: jest.fn().mockResolvedValue(undefined),
+    } as unknown as never,
   );
 
   return { service, typeFilters };

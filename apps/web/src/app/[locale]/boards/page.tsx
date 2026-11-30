@@ -181,6 +181,7 @@ import {
 import { fetchLabels, createLabel, updateLabel, type Label } from "@/lib/labels-api";
 import { fetchCompanies, type Company } from "@/lib/apps-api";
 import { resolveStatusColor } from "@/lib/status-color";
+import { labelColorValue, labelContrast } from "@/lib/label-color";
 import { Pagination } from "@/components/pagination";
 import AttachmentPreviewDialog from "@/components/attachment-preview-dialog";
 import { FilterPanel, type FilterOption, type FilterSectionData } from "@/components/filter-panel";
@@ -491,52 +492,38 @@ function ActualTimeCell({ issue }: { issue: BoardIssue }) {
   );
 }
 
-function labelColorValue(color: string | null | undefined, theme: Theme): string {
-  const map = theme.custom.labelColors as Record<string, string>;
-  return map[color ?? "default"] ?? color ?? theme.palette.grey[400];
-}
-
 function labelColorKeys(theme: Theme): string[] {
   const map = theme.custom.labelColors as Record<string, string>;
   return Object.keys(map).filter((k) => k !== "default");
 }
 
-function labelContrast(color: string, theme: Theme): string {
-  return theme.palette.getContrastText(labelColorValue(color, theme));
-}
-
 /**
- * Detail-panel label chip — a PALE tint of the label's own colour with black
- * text, no border, fully oval and a touch larger than a stock small Chip.
- *
- * The Kanban bar deliberately stays SOLID (`labelColorValue()` is used there
- * directly): it is a colour marker meant to read at a glance. Inside this
- * popup the same solid pink behind 0.8rem black text was too heavy to read,
- * so the chip uses 20% of that same hue over the white dialog paper (~13:1
- * contrast). Same hue, lighter weight — no new colour is invented here.
- *
- * All three detail-panel spots spread this helper, so the look lives here:
- * the chip with ✕ in the header, the read-only chip, and the rows in the
- * label-picker popover. Call sites must NOT re-override `fontSize`.
+ * Label chip used in the detail popup AND its label picker — the label's OWN
+ * solid colour (`labelColorValue`) with a contrast colour overlaid on top.
+ * The Kanban and folder MA chips use the same two helpers, so one label reads
+ * identically on every surface; only the font metrics are Trello-like
+ * (~12px / 600 / small radius). Nothing is hardcoded here.
  *
  * MUI paints a translucent BLACK overlay on a clickable Chip's :hover /
  * :focusVisible (`alpha(action.selected, ...)` — see Chip.js) with
  * `.MuiChip-root:hover` specificity (0,2,0), which beats a plain sx class
- * (0,1,0). `&&` lifts the re-assertion to (0,3,0); it must re-assert the TINT
- * (not the solid base) or hovering would darken the chip again.
+ * (0,1,0). `&&` lifts the re-assertion to (0,3,0); it must re-assert the SOLID
+ * FILL or hovering would darken the chip again.
  */
 function labelChipSx(color: string | null | undefined, theme: Theme) {
-  const tint = alpha(labelColorValue(color, theme), 0.2);
+  const solid = labelColorValue(color, theme);
+  const contrast = labelContrast(color, theme);
   return {
-    bgcolor: tint,
-    color: theme.palette.common.black,
+    bgcolor: solid,
+    color: contrast,
     border: "none",
-    borderRadius: "999px",
-    fontSize: "0.8rem",
-    "& .MuiChip-label": { px: 1.25 },
+    borderRadius: "4px",
+    fontSize: "0.75rem",
+    fontWeight: 600,
+    "& .MuiChip-label": { px: 1 },
     "&&:hover, &&:focus, &&.Mui-focusVisible, &&:active": {
-      bgcolor: tint,
-      color: theme.palette.common.black,
+      bgcolor: solid,
+      color: contrast,
     },
   };
 }
@@ -846,8 +833,9 @@ const TrelloCardContent = memo(function TrelloCardContent({
 }) {
   const t = useTranslations("Boards");
   const theme = useTheme();
-  // สัญญาใกล้หมด (1–7 วัน, งานยังไม่เสร็จ) ชนะข้อความงานค้างในแถวป้ายเดียวกัน
-  // — สีแดง/`เหลือ N วัน` แทนสีส้ม/`ค้าง N วัน` ตรงกับกติกากรอบของการ์ด
+  // ลำดับชนะในแถวป้ายเดียว: ป้าย MA หมด (จาก label ที่กฎเลือก) > สัญญาใกล้หมด
+  // (1–7 วัน, งานยังไม่เสร็จ) > งานค้าง — ทุกตัวอยู่แถวเดียวกันเสมอ
+  const maLabel = issue.maDepletedLabel ?? null;
   const expiringDays = expiringDaysFor(issue);
   const noticeDays = expiringDays ?? staleDays;
   const noticeKey = expiringDays != null ? "expiringBadge" : "staleBadge";
@@ -869,15 +857,16 @@ const TrelloCardContent = memo(function TrelloCardContent({
   // Only the first 4 render; a 5th+ becomes ONE "+N" stub so the card still
   // says there is more (hover lists every hidden name) instead of dropping
   // them silently. The detail popup shows all labels uncapped.
-  const allLabels = issue.labels ?? [];
+  // ป้าย MA หมดโชว์เป็น chip มีชื่ออยู่แล้ว — กันไม่ให้แถบสีซ้ำอีกอันจาก issue.labels
+  const allLabels = (issue.labels ?? []).filter((lbl) => lbl.id !== maLabel?.id);
   const labelBars = allLabels.slice(0, 4);
   const hiddenLabels = allLabels.slice(4);
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
-      {/* แถวป้าย: แถบสีล้วน + ข้อความชิดขวา — สัญญาใกล้หมด = แดง "เหลือ N วัน"
-          (ชนะ) · งานค้าง = ส้ม "ค้าง N วัน" · ไม่มีพื้นหลังเหมือนเดิม */}
-      {(labelBars.length > 0 || noticeDays != null) && (
+      {/* แถวป้าย: แถบสีล้วน + chip/ข้อความชิดขวา — MA หมด (ชื่อ+sีจาก label
+          ใน master-data) ชนะ · สัญญาใกล้หมด = แดง "เหลือ N วัน" · งานค้าง = ส้ม */}
+      {(labelBars.length > 0 || maLabel || noticeDays != null) && (
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, mb: 0.75, minWidth: 0 }}>
           {labelBars.map((lbl) => (
             <Tooltip key={lbl.id} title={lbl.name}>
@@ -899,23 +888,47 @@ const TrelloCardContent = memo(function TrelloCardContent({
               />
             </Tooltip>
           )}
-          {noticeDays != null && (
-            <Typography
+          {maLabel ? (
+            <Box
               sx={{
                 ml: "auto",
                 flexShrink: 0,
-                color: expiringDays != null ? "error.main" : "warning.main",
-                fontSize: "0.7rem",
-                fontWeight: 700,
-                lineHeight: 1,
+                bgcolor: labelColorValue(maLabel.color, theme),
+                color: labelContrast(maLabel.color, theme),
+                px: 0.7,
+                py: 0.2,
+                borderRadius: "4px",
+                fontSize: "0.72rem",
+                fontWeight: 600,
+                lineHeight: 1.2,
               }}
             >
-              {t(noticeKey, { days: noticeDays })}
-            </Typography>
+              {maLabel.name}
+            </Box>
+          ) : (
+            noticeDays != null && (
+              <Typography
+                sx={{
+                  ml: "auto",
+                  flexShrink: 0,
+                  color: expiringDays != null ? "error.main" : "warning.main",
+                  fontSize: "0.7rem",
+                  fontWeight: 700,
+                  lineHeight: 1,
+                }}
+              >
+                {t(noticeKey, { days: noticeDays })}
+              </Typography>
+            )
           )}
         </Box>
       )}
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, mb: 0.75 }}>
+        {issue.appName && (
+          <Box sx={appChipSx(theme)}>
+            {issue.appName}
+          </Box>
+        )}
         <Typography
           variant="subtitle2"
           fontWeight={700}
@@ -923,11 +936,6 @@ const TrelloCardContent = memo(function TrelloCardContent({
         >
           {issue.title}
         </Typography>
-        {issue.appName && (
-          <Box sx={appChipSx(theme)}>
-            {issue.appName}
-          </Box>
-        )}
         {actions}
       </Box>
       {issue.priorityName && (
@@ -1145,12 +1153,16 @@ const TrelloCard = memo(function TrelloCard({
           boxShadow: `0 8px 22px ${alpha(theme.palette.navy.main, 0.16)}`,
           transform: "translateY(-2px)",
         },
-        // สองระดับความเร่งด่วน: สัญญาใกล้หมด = แถบแดง (ต้องปิดงานก่อนเสียสิทธิ์)
-        // งานค้าง = แถบส้ม (แจ้งเตือนทุกวันอยู่แล้ว) · ใส่สีโปร่งใสตอนปกติ
-        // เพื่อไม่ให้ขนาดการ์ดกระโดด
+        // สามระดับ: ป้าย MA หมด (สีจาก label) > สัญญาใกล้หมด = แถบแดง
+        // > งานค้าง = แถบส้ม · ใส่สีโปร่งใสตอนปกติเพื่อไม่ให้ขนาดการ์ดกระโดด
         borderLeft: "3px solid",
-        borderLeftColor:
-          expiringDays != null ? "error.main" : staleDays != null ? "warning.main" : "transparent",
+        borderLeftColor: issue.maDepletedLabel
+          ? labelColorValue(issue.maDepletedLabel.color, theme)
+          : expiringDays != null
+            ? "error.main"
+            : staleDays != null
+              ? "warning.main"
+              : "transparent",
         transition: "box-shadow 0.2s ease, transform 0.2s ease",
       }}
     >
@@ -2114,13 +2126,21 @@ function IssueDetailDialog({
   // that were/are being timed — a card the rules never time hides it entirely
   const timeBoxVisible = canSeeTime && (Boolean(current?.timerRuleApplies) || !neverTimed);
   const sectionVisible = timeBoxVisible || actualRowVisible;
-  // manual-entry inputs: narrow fields with the browser's ↑↓ spinners hidden
-  const actualInputSx = {
-    width: 44,
-    "& input[type=number]": { MozAppearance: "textfield" },
-    "& input[type=number]::-webkit-inner-spin-button, & input[type=number]::-webkit-outer-spin-button": {
-      WebkitAppearance: "none",
-      margin: 0,
+  // Manual-entry fields are digits-only text inputs: a native `type="number"`
+  // blanks its value on unsupported keystrokes, and MUI's small outlined input
+  // reserves ~14px of padding per side — enough to hide typed digits in a
+  // compact field. Style the real <input> via slotProps (MUI v6) so the text
+  // area is wide enough and the value always renders.
+  const actualInputSx = { width: 64 };
+  const actualInputSlotProps = {
+    htmlInput: {
+      inputMode: "numeric" as const,
+      placeholder: "0",
+      sx: {
+        paddingLeft: 8,
+        paddingRight: 8,
+        textAlign: "right",
+      },
     },
   };
 
@@ -2931,24 +2951,24 @@ function IssueDetailDialog({
                             <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
                               <TextField
                                 size="small"
-                                type="number"
+                                type="text"
                                 value={actualHours}
-                                onChange={(e) => setActualHours(e.target.value)}
+                                onChange={(e) => setActualHours(e.target.value.replace(/\D/g, ""))}
                                 disabled={saving || savingActual}
                                 sx={actualInputSx}
-                                inputProps={{ min: 0, style: { textAlign: "right" } }}
+                                slotProps={actualInputSlotProps}
                               />
                               <Typography variant="caption" color="text.secondary">
                                 {t("detail.time.hours")}
                               </Typography>
                               <TextField
                                 size="small"
-                                type="number"
+                                type="text"
                                 value={actualMinutes}
-                                onChange={(e) => setActualMinutes(e.target.value)}
+                                onChange={(e) => setActualMinutes(e.target.value.replace(/\D/g, ""))}
                                 disabled={saving || savingActual}
                                 sx={actualInputSx}
-                                inputProps={{ min: 0, max: 59, style: { textAlign: "right" } }}
+                                slotProps={actualInputSlotProps}
                               />
                               <Typography variant="caption" color="text.secondary">
                                 {t("detail.time.minutes")}
@@ -5980,12 +6000,13 @@ function FolderView({
                 // Trello-style label stubs, same as the Kanban card — first 4
                 // render, the rest collapse into ONE "+N" stub (hover lists
                 // the hidden names) instead of vanishing silently
-                const allLabels = issue.labels ?? [];
+                const maLabel = issue.maDepletedLabel ?? null;
+                const allLabels = (issue.labels ?? []).filter((lbl) => lbl.id !== maLabel?.id);
                 const labelBars = allLabels.slice(0, 4);
                 const hiddenLabels = allLabels.slice(4);
                 const staleDays = staleDaysFor(issue, staleRules);
                 const expiringDays = expiringDaysFor(issue);
-                // แดง "เหลือ N วัน" ชนะส้ม "ค้าง N วัน" — เหมือนการ์ดบนบอร์ด
+                // ป้าย MA หมด (จาก label) ชนะ แดง "เหลือ N วัน" ชนะ ส้ม "ค้าง N วัน"
                 const noticeDays = expiringDays ?? staleDays;
                 const noticeKey = expiringDays != null ? "expiringBadge" : "staleBadge";
                 return (
@@ -6002,22 +6023,23 @@ function FolderView({
                     flexDirection: "column",
                     gap: 0.75,
                     borderRadius: 3,
-                    // สองระดับ: สัญญาใกล้หมด = แดง (ชนะ) · งานค้าง = ส้ม
-                    // เหมือนแถบด้านซ้ายของการ์ดบนบอร์ด
-                    ...(expiringDays != null
-                      ? { border: "2px solid", borderColor: "error.main" }
-                      : staleDays != null
-                        ? { border: "2px solid", borderColor: "warning.main" }
-                        : {}),
+                    // สามระดับ: ป้าย MA หมด (สีจาก label) > สัญญาใกล้หมด = แดง
+                    // > งานค้าง = ส้ม — เหมือนแถบด้านซ้ายของการ์ดบนบอร์ด
+                    ...(maLabel
+                      ? { border: "2px solid", borderColor: labelColorValue(maLabel.color, theme) }
+                      : expiringDays != null
+                        ? { border: "2px solid", borderColor: "error.main" }
+                        : staleDays != null
+                          ? { border: "2px solid", borderColor: "warning.main" }
+                          : {}),
                     transition: "box-shadow .15s ease, transform .15s ease",
                     "&:hover": { boxShadow: 4, transform: "translateY(-2px)" },
                   }}
                 >
                   {/* Label colour stubs + the notice — SAME shape as the Kanban
-                      card (TrelloCardContent): the row exists whenever EITHER
-                      half does. Near-expiry wins → red "เหลือ N วัน"; otherwise
-                      stale → amber "ค้าง N วัน". */}
-                  {(noticeDays != null || labelBars.length > 0) && (
+                      card (TrelloCardContent): MA chip (name+colour from the
+                      master-data label) wins, then near-expiry/stale text. */}
+                  {(maLabel || noticeDays != null || labelBars.length > 0) && (
                     <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
                       {labelBars.map((lbl) => (
                         <Box
@@ -6052,22 +6074,41 @@ function FolderView({
                           +{hiddenLabels.length}
                         </Box>
                       )}
-                      {/* Plain text pushed to the RIGHT of the stubs — no chip,
-                          no icon, no background, same 0.7rem metrics; `ml: "auto"`
-                          keeps labels left. Red (contract) wins over amber. */}
-                      {noticeDays != null && (
-                        <Typography
+                      {/* MA chip pushed to the RIGHT of the stubs — name + colour
+                          come from the label in master data, nothing hardcoded.
+                          Otherwise plain text (contract red wins over amber). */}
+                      {maLabel ? (
+                        <Box
                           sx={{
                             ml: "auto",
-                            color: expiringDays != null ? "error.main" : "warning.main",
-                            fontSize: "0.7rem",
-                            fontWeight: 700,
-                            lineHeight: 1,
                             flexShrink: 0,
+                            bgcolor: labelColorValue(maLabel.color, theme),
+                            color: labelContrast(maLabel.color, theme),
+                            px: 0.7,
+                            py: 0.2,
+                            borderRadius: "4px",
+                            fontSize: "0.72rem",
+                            fontWeight: 600,
+                            lineHeight: 1.2,
                           }}
                         >
-                          {t(noticeKey, { days: noticeDays })}
-                        </Typography>
+                          {maLabel.name}
+                        </Box>
+                      ) : (
+                        noticeDays != null && (
+                          <Typography
+                            sx={{
+                              ml: "auto",
+                              color: expiringDays != null ? "error.main" : "warning.main",
+                              fontSize: "0.7rem",
+                              fontWeight: 700,
+                              lineHeight: 1,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {t(noticeKey, { days: noticeDays })}
+                          </Typography>
+                        )
                       )}
                     </Box>
                   )}
@@ -6106,9 +6147,16 @@ function FolderView({
                   />
 
                   <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
+                    {/* Status pill mirrors the table's column: a coloured dot
+                        leads the name, from the same resolved status colour. */}
                     <Chip
                       size="small"
-                      label={issue.statusName ?? "—"}
+                      label={
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 0.7 }}>
+                          {issue.statusId ? <Box sx={statusDotSx(statusColor)} /> : null}
+                          <span>{issue.statusName ?? "—"}</span>
+                        </Box>
+                      }
                       icon={
                         issue.isLocked ? (
                           // `color="inherit"` keeps the lock on the tint's own

@@ -143,6 +143,10 @@ function makeService(options?: {
     notifyMaDepleted: jest.fn().mockResolvedValue(undefined),
   };
 
+  const rulesEngine = {
+    evaluate: jest.fn().mockResolvedValue(undefined),
+    ensureMaDepletedLabels: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new MaUsageService(
     links as unknown as never,
     apps as unknown as never,
@@ -150,9 +154,10 @@ function makeService(options?: {
     issues as unknown as never,
     users as unknown as never,
     notifications as unknown as never,
+    rulesEngine as unknown as never,
   );
 
-  return { service, state, links, notifications, users, qb };
+  return { service, state, links, notifications, users, rulesEngine, qb };
 }
 
 /** การ์ดที่กรอกเวลา — ผู้แจ้ง id 2 (คู่ แอป 7 × บริษัท 3) */
@@ -163,13 +168,15 @@ const HOUR = 3600;
 
 describe("MaUsageService.checkAndNotify — one ring per exhaustion episode", () => {
   it("rings the company + admins and stamps the latch when used reaches MA", async () => {
-    const { service, state, notifications } = makeService({
+    const { service, state, notifications, rulesEngine } = makeService({
       reporter: REPORTER,
       usedSeconds: 40 * HOUR, // เท่ากับ maHours พอดี → หมด
     });
 
     await service.checkAndNotify(ISSUE);
 
+    // the label rule is fired with the same card the bell was about
+    expect(rulesEngine.evaluate).toHaveBeenCalledWith("ma.depleted", { issueId: 42 });
     expect(notifications.notifyMaDepleted).toHaveBeenCalledTimes(1);
     expect(notifications.notifyMaDepleted).toHaveBeenCalledWith({
       companyId: 3,

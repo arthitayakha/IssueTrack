@@ -8,6 +8,7 @@ import { Repository } from "typeorm";
 import { IssueStatus } from "./entities/issue-status.entity";
 import { Issue } from "../issues/entities/issue.entity";
 import { paginateTotal, PaginationParams } from "../../common/pagination";
+import { RuleNameRefreshService } from "../rules/rule-name-refresh.service";
 
 @Injectable()
 export class IssueStatusesService {
@@ -16,6 +17,7 @@ export class IssueStatusesService {
     private readonly issueStatuses: Repository<IssueStatus>,
     @InjectRepository(Issue)
     private readonly issues: Repository<Issue>,
+    private readonly ruleNames: RuleNameRefreshService,
   ) {}
 
   async findAll(params: PaginationParams) {
@@ -83,6 +85,7 @@ export class IssueStatusesService {
     if (!status) {
       throw new NotFoundException(`Status with id ${id} not found`);
     }
+    const previousName = status.name;
     if (data.name !== undefined) {
       const existing = await this.issueStatuses.findOne({ where: { name: data.name } });
       if (existing && existing.id !== id) {
@@ -93,6 +96,9 @@ export class IssueStatusesService {
     if (data.description !== undefined) status.description = data.description;
     if (data.color !== undefined) status.color = data.color;
     await this.issueStatuses.save(status);
+    // generated rule titles are snapshots — refresh every rule that names
+    // this status (best-effort inside the refresh service)
+    if (status.name !== previousName) await this.ruleNames.refresh("status", id);
     return {
       id: status.id,
       name: status.name,
@@ -142,6 +148,8 @@ export class IssueStatusesService {
       );
     }
     await this.issueStatuses.delete(id);
+    // no name to resolve any more — titles fall back to the raw id
+    await this.ruleNames.refresh("status", id);
     return { deleted: true };
   }
 }

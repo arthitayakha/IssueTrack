@@ -104,6 +104,8 @@ function makeService() {
     hideStaleRules: jest.fn().mockResolvedValue([]),
     // customer delete switch: no status configured → entry-column fallback
     customerDeleteStatuses: jest.fn().mockResolvedValue([]),
+    // no `ma.depleted → add_label` rule by default (no card chip)
+    maDepletedLabel: jest.fn().mockResolvedValue(null),
   };
   const notifications = {
     notifyIssueEvent: jest.fn().mockResolvedValue(undefined),
@@ -114,7 +116,10 @@ function makeService() {
   // MA quota check after a time entry — off unless a test opts in
   const maUsage = { checkAndNotify: jest.fn().mockResolvedValue(undefined) };
   // "MA หมดอายุ → รับงาน MA/Requirement ไม่ได้" — off (ยังไม่หมดอายุ) by default
-  const apps = { isPairExpired: jest.fn().mockResolvedValue(false) };
+  const apps = {
+    isPairExpired: jest.fn().mockResolvedValue(false),
+    maDepletedPairs: jest.fn().mockResolvedValue(new Set<string>()),
+  };
   // permanent customer deletes unlink attachment files before the cascade
   const attachments = { removeAllForIssue: jest.fn().mockResolvedValue(undefined) };
   // one shared delete stub inside the manager transaction (work sessions,

@@ -103,10 +103,16 @@ export default function ActionPicker({
     }
   }
 
-  function renderParamControl(key: string, schema: ParamSchema) {
+  function renderParamControl(key: string, schema: ParamSchema, isSelected: boolean) {
     const required = schema.required ?? false;
     const label = `${getParamLabel(t, key)}${required ? " *" : ""}`;
-    const value = actionConfig[key] ?? "";
+    /**
+     * One shared `actionConfig` feeds every card in the tab, so a value picked
+     * for "เพิ่มป้ายกำกับ" would otherwise also appear on "ลบป้ายกำกับ" (both
+     * use the `label` param). Unselected cards show a blank dropdown instead;
+     * clicking it still selects that action, which clears the shared config.
+     */
+    const value = isSelected ? (actionConfig[key] ?? "") : "";
     const onChange = (next: string) => onConfigChange(key, next);
 
     // label and dropdown share one line, like the sentence rows in step ①
@@ -287,7 +293,7 @@ export default function ActionPicker({
                         onActionChange(action.key);
                       }}
                     >
-                      {renderParamControl(key, schema)}
+                      {renderParamControl(key, schema, isSelected)}
                     </Box>
                   ))}
               </Box>

@@ -39,7 +39,10 @@ type ServiceArgs = ConstructorParameters<typeof UsersService>;
 function makeService(rows: Record<string, unknown>[] = []) {
   const qb = qbStub(rows);
   const users = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
-  const service = new UsersService(...([users, {}, {}, {}] as unknown as ServiceArgs));
+  // 5th arg refreshes generated rule titles when a reporter/assignee is renamed
+  const service = new UsersService(
+    ...([users, {}, {}, {}, { refresh: jest.fn().mockResolvedValue(0) }] as unknown as ServiceArgs),
+  );
   return { service, qb };
 }
 

@@ -56,6 +56,13 @@ const ISSUE_DETAIL_RELATIONS = [
 const TASK_TYPES = ["bug", "ma", "requirement"] as const;
 type TaskType = (typeof TASK_TYPES)[number];
 
+/** The master-data label an active `ma.depleted` rule chose for the card chip. */
+export interface MaDepletedLabel {
+  id: number;
+  name: string;
+  color: string;
+}
+
 /** Work-session aggregates attached per page by `?withTimeline=1`. */
 interface WorkTimeline {
   workStartedAt: string | null;
@@ -526,6 +533,15 @@ private async buildFindAllQuery(
         issues.map((i) => ({ appId: i.appId, companyId: i.customer?.companyId ?? null })),
       )
       .catch(() => new Map<string, number>());
+    /** คู่ที่ MA หมด + ป้ายที่กฎ active เลือกไว้ — เรียงตาม latch เดียวกับกระดิ่ง */
+    const pairs = issues.map((i) => ({
+      appId: i.appId,
+      companyId: i.customer?.companyId ?? null,
+    }));
+    const [maDepletedPairs, maDepletedLabel] = await Promise.all([
+      this.apps.maDepletedPairs(pairs).catch(() => new Set<string>()),
+      this.rulesEngine.maDepletedLabel().catch(() => null),
+    ]);
     const rows = await Promise.all(
       issues.map((i, idx) =>
         this.toResponse(
@@ -534,6 +550,7 @@ private async buildFindAllQuery(
           order,
           maExpiredFlags[idx],
           daysLeftByPair.get(`${i.appId}:${i.customer?.companyId}`),
+          maDepletedPairs.has(`${i.appId}:${i.customer?.companyId}`) ? maDepletedLabel : null,
         ),
       ),
     );
@@ -705,7 +722,21 @@ private async buildFindAllQuery(
         : await this.apps
             .isPairExpired(issue.appId, issue.customer.companyId)
             .catch(() => false);
-    return this.toResponse(issue, undefined, undefined, maExpired);
+    const key = `${issue.appId}:${issue.customer?.companyId}`;
+    const [maDepletedPairs, maDepletedLabel] = await Promise.all([
+      this.apps
+        .maDepletedPairs([{ appId: issue.appId, companyId: issue.customer?.companyId ?? null }])
+        .catch(() => new Set<string>()),
+      this.rulesEngine.maDepletedLabel().catch(() => null),
+    ]);
+    return this.toResponse(
+      issue,
+      undefined,
+      undefined,
+      maExpired,
+      undefined,
+      maDepletedPairs.has(key) ? maDepletedLabel : null,
+    );
   }
 
   /**
@@ -1667,6 +1698,12 @@ private async buildFindAllQuery(
      * ธงนี้ (fail-open: บอร์ดถือว่าไม่ใกล้หมดอายุ = ไม่มีกรอบแดง)
      */
     contractDaysLeft?: number | null,
+    /**
+     * ป้ายที่กฎ `ma.depleted → issue.add_label` เลือกไว้ใน master-data — ส่ง
+     * เฉพาะตอนคู่ของการ์ดกำลังหมด (latch) และกฎ active อยู่ · `undefined` =
+     * เส้นที่ไม่คำนวณ (write) → ไม่เปิดเผยฟิลด์; `null` = คำนวณแล้วไม่มีป้าย
+     */
+    maDepletedLabel?: MaDepletedLabel | null,
   ) {
     const statusId = issue.statusId ?? null;
     // a card with no status can never be covered (and costs no rules query)
@@ -1725,6 +1762,7 @@ private async buildFindAllQuery(
       // — ป๊อปอัพใช้ย่อข้อความ/ขีดปุ่มบันทึกโดยไม่ต้องรอ error ก่อน
       ...(maExpired === undefined ? {} : { maExpired }),
       ...(contractDaysLeft === undefined ? {} : { contractDaysLeft }),
+      ...(maDepletedLabel === undefined ? {} : { maDepletedLabel }),
       labelId: issue.labelId,
       labelIds: (issue.labels ?? []).map((l) => l.id).sort((a, b) => a - b),
       labelName: issue.labels?.[0]?.name ?? issue.label?.name ?? null,

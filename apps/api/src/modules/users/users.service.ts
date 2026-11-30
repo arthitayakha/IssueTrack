@@ -7,6 +7,7 @@ import { Position } from "../positions/position.entity";
 import { Role } from "../roles/entities/role.entity";
 import { Company } from "../companies/entities/company.entity";
 import { paginateTotal, PaginationParams } from "../../common/pagination";
+import { RuleNameRefreshService } from "../rules/rule-name-refresh.service";
 
 @Injectable()
 export class UsersService {
@@ -19,6 +20,7 @@ export class UsersService {
     private readonly roles: Repository<Role>,
     @InjectRepository(Company)
     private readonly companies: Repository<Company>,
+    private readonly ruleNames: RuleNameRefreshService,
   ) {}
 
   /**
@@ -201,6 +203,7 @@ export class UsersService {
     const user = await this.users.findOne({ where: { id } });
     if (!user) return null;
 
+    const previousName = user.name;
     if (data.email) user.email = data.email;
     if (data.name) user.name = data.name;
     if (data.phone !== undefined) user.phone = data.phone?.trim() || null;
@@ -225,6 +228,7 @@ export class UsersService {
     );
 
     await this.users.save(user);
+    if (user.name !== previousName) await this.ruleNames.refresh("user", id);
     const positionName = user.positionId
       ? (await this.positions.findOne({ where: { id: user.positionId } }))?.name ?? null
       : null;
@@ -241,6 +245,7 @@ export class UsersService {
 
   async remove(id: number) {
     const result = await this.users.delete(id);
+    if (result.affected !== 0) await this.ruleNames.refresh("user", id);
     return result.affected !== 0;
   }
 

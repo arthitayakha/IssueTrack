@@ -12,6 +12,7 @@ import { Issue } from "../issues/entities/issue.entity";
 import { User } from "../auth/entities/user.entity";
 import { NotificationsModule } from "../notifications/notifications.module";
 import { Notification } from "../notifications/entities/notification.entity";
+import { RulesModule } from "../rules/rules.module";
 
 @Module({
   // NotificationsModule: the expiry sweep rings the admin bell, and
@@ -23,6 +24,9 @@ import { Notification } from "../notifications/entities/notification.entity";
   imports: [
     TypeOrmModule.forFeature([App, AppCompany, Issue, Company, User, Notification]),
     NotificationsModule,
+    // MaUsageService fires `ma.depleted` rules after ringing the bell — the
+    // rule's `issue.add_label` attaches the master-data label the board shows
+    RulesModule,
   ],
   controllers: [AppsController],
   providers: [AppsService, AppExpiryService, MaUsageService, ContractMaAlertService],

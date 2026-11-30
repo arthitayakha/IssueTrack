@@ -12,6 +12,7 @@ import { Role } from "../roles/entities/role.entity";
 import { PermissionsService } from "../permissions/permissions.service";
 import { ALL_PERMISSIONS, permissionsForRole, type Permission } from "@kanban/shared";
 import { paginateTotal, PaginationParams } from "../../common/pagination";
+import { RuleNameRefreshService } from "../rules/rule-name-refresh.service";
 
 @Injectable()
 export class PositionsService {
@@ -26,6 +27,7 @@ export class PositionsService {
     private readonly roles: Repository<Role>,
     private readonly dataSource: DataSource,
     private readonly permissionsService: PermissionsService,
+    private readonly ruleNames: RuleNameRefreshService,
   ) {}
 
   async findAll(params: PaginationParams) {
@@ -133,9 +135,12 @@ export class PositionsService {
     if (existing && existing.id !== id) {
       throw new ConflictException(`Position "${name}" already exists`);
     }
+    const previousName = position.name;
     position.name = name;
     position.roleId = roleId ?? null;
-    return this.positions.save(position);
+    const saved = await this.positions.save(position);
+    if (saved.name !== previousName) await this.ruleNames.refresh("position", id);
+    return saved;
   }
 
   async findUsersByPosition(positionId: number) {
@@ -185,6 +190,7 @@ export class PositionsService {
       );
     }
     await this.positions.delete(id);
+    await this.ruleNames.refresh("position", id);
     return { deleted: true };
   }
 }

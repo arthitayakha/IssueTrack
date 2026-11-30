@@ -15,6 +15,7 @@ import { IssuePriority } from "../issue-priorities/entities/issue-priority.entit
 import { Category } from "../categories/entities/category.entity";
 import { ActivityLog } from "../activity-logs/entities/activity-log.entity";
 import { WorkSession } from "../work-sessions/entities/work-session.entity";
+import { AppCompany } from "../apps/entities/app-company.entity";
 import { NotificationsModule } from "../notifications/notifications.module";
 
 @Module({
@@ -31,6 +32,8 @@ import { NotificationsModule } from "../notifications/notifications.module";
       Category,
       ActivityLog,
       WorkSession,
+      // MA exhaustion reads the pair's latch row to attach the rule's label
+      AppCompany,
     ]),
     NotificationsModule,
   ],

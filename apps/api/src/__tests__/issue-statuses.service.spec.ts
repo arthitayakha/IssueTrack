@@ -66,11 +66,13 @@ function makeService(rows: StatusRow[]) {
     count: jest.fn().mockResolvedValue(0),
   };
 
+  // renaming/deleting a status also refreshes rule titles — best-effort stub
+  const ruleNames = { refresh: jest.fn().mockResolvedValue(0) };
   const service = new IssueStatusesService(
-    ...([statuses, issues] as unknown as ServiceArgs),
+    ...([statuses, issues, ruleNames] as unknown as ServiceArgs),
   );
 
-  return { service, statuses, issues, manager };
+  return { service, statuses, issues, manager, ruleNames };
 }
 
 const plain = (id: number, position: number): StatusRow => ({
@@ -165,5 +167,31 @@ describe("IssueStatusesService.remove", () => {
     await service.remove(1);
 
     expect(statuses.delete).toHaveBeenCalledWith(1);
+  });
+
+  it("refreshes rule titles after a successful delete", async () => {
+    const { service, ruleNames } = makeService([plain(1, 1)]);
+
+    await service.remove(1);
+
+    expect(ruleNames.refresh).toHaveBeenCalledWith("status", 1);
+  });
+});
+
+describe("IssueStatusesService.update — rule titles", () => {
+  it("refreshes every rule that names the status when it is renamed", async () => {
+    const { service, ruleNames } = makeService([{ id: 7, name: "Review", position: 4 }]);
+
+    await service.update(7, { name: "กรอกเวลาจริง" });
+
+    expect(ruleNames.refresh).toHaveBeenCalledWith("status", 7);
+  });
+
+  it("leaves rules alone on a description-only edit", async () => {
+    const { service, ruleNames } = makeService([{ id: 7, name: "Review", position: 4 }]);
+
+    await service.update(7, { description: "รายละเอียดใหม่" });
+
+    expect(ruleNames.refresh).not.toHaveBeenCalled();
   });
 });

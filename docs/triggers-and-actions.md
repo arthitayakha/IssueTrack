@@ -126,11 +126,12 @@ UNIQUE (role_id, permission)
 ### 2.4 ตาราง `notifications` (มีอยู่แล้ว)
 
 ```
-id, user_id, issue_id, actor_id, context, link, title, type, created_at
+id, user_id, issue_id, app_id, company_id, actor_id, context, link, title, type, priority, is_read, read_at, created_at
 ```
-ทุก trigger เป็น issue-scoped อยู่แล้ว → `issue_id` ใส่ได้เสมอ
-— ไม่เก็บ `actor_name` (join จาก `users` ตอนอ่าน) และไม่มี `message` / `is_read` / `is_archived`
- เพราะ **อ่าน = ลบ** (เหลือกล่องขาเข้าเดียว)
+ทุก trigger เป็น issue-scoped อยู่แล้ว → `issue_id` ใส่ได้เสมอ (แถวระบบเช่น `rule_created` ไม่ผูกงาน → `NULL`)
+— ไม่เก็บ `actor_name` (join จาก `users` ตอนอ่าน) และไม่มี `message` / `is_archived`
+— `type` คือ action ที่โค้ดเขียนตอนเกิดเหตุ (API ส่งกลับเป็น `action`)
+— **อ่าน = UPDATE** (`is_read` / `read_at`, migration `1840`) แถวยังอยู่ใน DB → ดึงประวัติได้ผ่าน `GET /notifications/read`
 
 ### 2.5 ตาราง `activity_logs` (reuse ได้)
 

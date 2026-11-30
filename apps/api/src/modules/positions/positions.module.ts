@@ -7,9 +7,14 @@ import { PositionPermission } from "./entities/position-permission.entity";
 import { User } from "../auth/entities/user.entity";
 import { Role } from "../roles/entities/role.entity";
 import { PermissionsModule } from "../permissions/permissions.module";
+import { RuleNamesModule } from "../rules/rule-names.module";
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Position, PositionPermission, User, Role]), PermissionsModule],
+  imports: [
+    TypeOrmModule.forFeature([Position, PositionPermission, User, Role]),
+    PermissionsModule,
+    RuleNamesModule,
+  ],
   controllers: [PositionsController],
   providers: [PositionsService],
   exports: [PositionsService],

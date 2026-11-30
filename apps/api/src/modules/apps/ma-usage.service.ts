@@ -7,6 +7,7 @@ import { Company } from "../companies/entities/company.entity";
 import { Issue } from "../issues/entities/issue.entity";
 import { User } from "../auth/entities/user.entity";
 import { NotificationsService } from "../notifications/notifications.service";
+import { RulesEngineService } from "../rules/rules-engine.service";
 import { pairKey, pickPeriodId, type PeriodRow } from "./ma-attribution";
 import { ViewerScope } from "./viewer-scope";
 import { DONE_STATUS_ID } from "../../common/done-moves";
@@ -208,6 +209,9 @@ export class MaUsageService {
     @InjectRepository(User)
     private readonly users: Repository<User>,
     private readonly notifications: NotificationsService,
+    // "MA หมด" can tag the card through a rule the admin configures — the
+    // engine hook is fire-and-forget, exactly like the bell/email below
+    private readonly rulesEngine: RulesEngineService,
   ) {}
 
   /** จุดเรียกจาก `setActualFixDuration` — ไม่รอผล ไม่ throw (ดู docblock) */
@@ -215,6 +219,7 @@ export class MaUsageService {
     try {
       // ---- fail-open: จับคู่ไม่ได้ = ไม่หักที่ไหน จึงไม่มีอะไรให้แจ้ง ----
       if (!issue.appId) return;
+      const appId = issue.appId;
       const reporterId = issue.customerId;
       if (!reporterId) return;
       const reporter = await this.users.findOne({ where: { id: reporterId } });
@@ -262,6 +267,16 @@ export class MaUsageService {
         companyName: company?.name ?? "",
         maHours: link.maHours,
         usedHours: usedSeconds / 3600,
+      });
+      // Let an active `ma.depleted → issue.add_label` rule attach the label
+      // chosen in master data — to the timed card AND to every live card of
+      // this pair (the detail popup/picker read the real issue_labels rows).
+      // Same contract as the bell: never throw into the time-entry request.
+      void (async () => {
+        await this.rulesEngine.evaluate("ma.depleted", { issueId: issue.id });
+        await this.rulesEngine.ensureMaDepletedLabels({ appId, companyId });
+      })().catch((error) => {
+        this.logger.warn(`ma-depleted rule hook failed: ${(error as Error).message}`);
       });
     } catch (error) {
       this.logger.warn(`ma depletion check failed: ${(error as Error).message}`);

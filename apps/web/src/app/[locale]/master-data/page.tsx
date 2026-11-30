@@ -38,6 +38,7 @@ import RulesPanel from "@/components/rules/rules-panel";
 import { usePermissions } from "@/lib/permissions";
 import { apiFetch, ApiError } from "@/lib/api";
 import { resolveStatusColor } from "@/lib/status-color";
+import { labelColorValue } from "@/lib/label-color";
 import { useNotification } from "@/components/notification";
 import AppActions from "@/components/app-actions";
 import { type App, type Company } from "@/lib/apps-api";
@@ -1681,7 +1682,7 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
                               width: 20,
                               height: 20,
                               borderRadius: 1,
-                              bgcolor: label.color,
+                              bgcolor: labelColorValue(label.color, theme),
                               border: "1px solid",
                               borderColor: "divider",
                             }}

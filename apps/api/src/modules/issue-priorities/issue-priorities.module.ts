@@ -5,9 +5,10 @@ import { IssuePrioritiesService } from "./issue-priorities.service";
 import { IssuePriority } from "./entities/issue-priority.entity";
 import { Issue } from "../issues/entities/issue.entity";
 import { PermissionsModule } from "../permissions/permissions.module";
+import { RuleNamesModule } from "../rules/rule-names.module";
 
 @Module({
-  imports: [TypeOrmModule.forFeature([IssuePriority, Issue]), PermissionsModule],
+  imports: [TypeOrmModule.forFeature([IssuePriority, Issue]), PermissionsModule, RuleNamesModule],
   controllers: [IssuePrioritiesController],
   providers: [IssuePrioritiesService],
   exports: [IssuePrioritiesService],

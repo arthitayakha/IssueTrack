@@ -12,6 +12,7 @@ import { IssuePriority } from "../issue-priorities/entities/issue-priority.entit
 import { Category } from "../categories/entities/category.entity";
 import { ActivityLog } from "../activity-logs/entities/activity-log.entity";
 import { WorkSession } from "../work-sessions/entities/work-session.entity";
+import { AppCompany } from "../apps/entities/app-company.entity";
 import { NotificationsService } from "../notifications/notifications.service";
 import { Rule } from "./entities/rule.entity";
 
@@ -23,7 +24,8 @@ export type EngineTrigger =
   | "issue.moved"
   | "issue.assigned"
   | "work_session.started"
-  | "work_session.stopped";
+  | "work_session.stopped"
+  | "ma.depleted";
 
 /** What an action did — `reason` explains a skip and is stored on the run. */
 interface ActionResult {
@@ -76,6 +78,9 @@ export class RulesEngineService {
     @InjectRepository(Category) private readonly categories: Repository<Category>,
     @InjectRepository(ActivityLog) private readonly activityLogs: Repository<ActivityLog>,
     @InjectRepository(WorkSession) private readonly workSessions: Repository<WorkSession>,
+    // MA-exhaustion labels are attached to every live card of a depleted
+    // app×company pair, so the engine needs the pair rows (latest = latch)
+    @InjectRepository(AppCompany) private readonly appCompanies: Repository<AppCompany>,
     // rule-driven moves/assigns notify through the SAME policy as manual ones,
     // so a card finished by automation still reaches the customer
     private readonly notifications: NotificationsService,
@@ -164,10 +169,11 @@ export class RulesEngineService {
     };
     const rules = await this.rules.find({ where: { isActive: true } });
     for (const rule of rules) {
-      // the task-type gate names its status in `actionConfig`, not in the
-      // trigger's conditions — the SAME source `IssuesService.move()` and
-      // move-policy read — and the id is collected unfiltered (see the field's
-      // doc) so "no rule" and "a rule on another status" stay distinguishable
+      // the task-type gate names its status in step ①'s condition (legacy
+      // rules still carry it in `actionConfig`) — the SAME parser `IssuesService
+      // .move()` and move-policy read — and the id is collected unfiltered
+      // (see the field's doc) so "no rule" and "a rule on another status" stay
+      // distinguishable
       if (rule.actionKey === "issue.require_task_type") {
         const gateId = this.taskTypeGateStatus(rule);
         if (gateId != null) gates.taskType.add(gateId);
@@ -195,6 +201,86 @@ export class RulesEngineService {
   /** Statuses an active "start timer" rule would time (see `statusGates`). */
   async startTimerApplies(statusIds: Array<number | null>): Promise<Set<number>> {
     return (await this.statusGates(statusIds)).timer;
+  }
+
+  /**
+   * The label an active `ma.depleted → issue.add_label` rule names — the
+   * single source of truth for which master-data label means "MA หมด" on a
+   * card. Read at query time like `statusGates()`: creating/pausing/retargeting
+   * the rule changes the chip without a redeploy, and **no label name or id is
+   * hardcoded** here. Fail-open: no rule / bad config / missing label / lookup
+   * error → `null` (the board simply draws no chip).
+   */
+  async maDepletedLabel(): Promise<{ id: number; name: string; color: string } | null> {
+    try {
+      const rule = await this.rules.findOne({
+        where: { triggerKey: "ma.depleted", actionKey: "issue.add_label", isActive: true },
+        order: { id: "ASC" },
+      });
+      if (!rule) return null;
+      const labelId = Number(rule.actionConfig?.label);
+      if (!Number.isFinite(labelId)) return null;
+      const label = await this.labels.findOne({ where: { id: labelId } });
+      if (!label) return null;
+      return { id: label.id, name: label.name, color: label.color };
+    } catch (error) {
+      this.logger.warn(`ma-depleted label lookup failed: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * Really ATTACH the rule's label to every live card of every pair whose MA
+   * is exhausted — the card chip alone is derived state, but the detail popup
+   * and the label picker read the actual `issue_labels` rows. Called when MA
+   * runs out (one pair) and when an `ma.depleted → add_label` rule is saved or
+   * enabled (all pairs, so cards that were already depleted get tagged too).
+   *
+   * Idempotent (skips cards that already have it), writes BOTH the relation
+   * and the legacy `label_id` when empty, and never throws — a hiccup here
+   * must not break a time entry or a rule save. Fail-open: no rule/label/pair
+   * → nothing to do.
+   */
+  async ensureMaDepletedLabels(filter?: {
+    appId: number;
+    companyId: number;
+  }): Promise<void> {
+    try {
+      const chosen = await this.maDepletedLabel();
+      if (!chosen) return;
+      const label = await this.labels.findOne({ where: { id: chosen.id } });
+      if (!label) return;
+
+      const links = await this.appCompanies.find(
+        filter ? { where: { appId: filter.appId, companyId: filter.companyId } } : {},
+      );
+      const latest = new Map<string, AppCompany>();
+      for (const row of links) {
+        if (row.cancelledAt != null || row.maNotifiedAt == null) continue;
+        const key = `${row.appId}:${row.companyId}`;
+        const prev = latest.get(key);
+        if (!prev || row.id > prev.id) latest.set(key, row);
+      }
+      if (latest.size === 0) return;
+
+      for (const link of latest.values()) {
+        const issues = await this.issues.find({
+          where: { appId: link.appId, deletedAt: IsNull() },
+          relations: ["labels", "customer"],
+        });
+        for (const issue of issues) {
+          // a card belongs to ONE reporter company — don't tag the whole app
+          if (issue.customer?.companyId !== link.companyId) continue;
+          const current = issue.labels ?? [];
+          if (current.some((l) => l.id === label.id)) continue;
+          issue.labels = [...current, label];
+          if (issue.labelId == null) issue.labelId = label.id;
+          await this.issues.save(issue);
+        }
+      }
+    } catch (error) {
+      this.logger.warn(`ma-depleted label attach failed: ${(error as Error).message}`);
+    }
   }
 
   /**
@@ -298,15 +384,26 @@ export class RulesEngineService {
   }
 
   /**
-   * The status one `issue.require_task_type` rule gates — its
-   * `actionConfig.status`, an integer id, or null when it is missing/garbage.
-   * The single parser behind BOTH readers (the field lock in `statusGates()`
-   * and the move guard in `taskTypeGateStatuses()`), so the two can never
-   * drift apart; an unusable value is skipped rather than gating everything.
+   * The status one `issue.require_task_type` rule gates — the `to_status`
+   * condition picked in step ①, falling back to the `actionConfig.status` of
+   * rules seeded before the wizard had a single dropdown. An integer id, or
+   * null when both are missing/garbage. The single parser behind BOTH readers
+   * (the field lock in `statusGates()` and the move guard in
+   * `taskTypeGateStatuses()`), so the two can never drift apart; an unusable
+   * value is skipped rather than gating everything.
    */
   private taskTypeGateStatus(rule: Rule): number | null {
-    const id = Number(rule.actionConfig?.status);
-    return Number.isInteger(id) && id > 0 ? id : null;
+    const condition = (rule.conditions ?? []).find(
+      (c) => c.field === "to_status" || c.field === "from_status" || c.field === "status",
+    );
+    const candidates = condition
+      ? [condition.value, rule.actionConfig?.status]
+      : [rule.actionConfig?.status];
+    for (const raw of candidates) {
+      const id = Number(raw);
+      if (Number.isInteger(id) && id > 0) return id;
+    }
+    return null;
   }
 
   /**

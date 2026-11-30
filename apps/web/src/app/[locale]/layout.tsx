@@ -7,7 +7,7 @@ import CssBaseline from "@mui/material/CssBaseline";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../../lib/query-client";
 import { theme } from "../../lib/theme";
-import { routing } from "@/i18n/routing";
+import { isLocale, routing } from "@/i18n/routing";
 import { NotificationProvider } from "@/components/notification";
 
 export function generateStaticParams() {
@@ -19,7 +19,10 @@ export async function generateMetadata({
 }: {
   params: { locale: string };
 }) {
-  const t = await getTranslations({ locale: params.locale, namespace: "Metadata" });
+  // A file request can slip past the locale middleware and match `[locale]`
+  // (e.g. /favicon.ico). Never hand that segment to next-intl as a locale.
+  const locale = isLocale(params.locale) ? params.locale : routing.defaultLocale;
+  const t = await getTranslations({ locale, namespace: "Metadata" });
   return {
     title: t("title"),
     description: t("description"),
@@ -35,7 +38,7 @@ export default async function RootLayout({
 }) {
   const { locale } = params;
 
-  if (!routing.locales.includes(locale as (typeof routing.locales)[number])) {
+  if (!isLocale(locale)) {
     notFound();
   }
 

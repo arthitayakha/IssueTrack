@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import { apiFetch, isApiError } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
 import {
+  buildRuleName as buildRuleNameFromRefs,
   buildRuleSentence,
   getActionByKey,
   getTriggerByKey,
@@ -300,10 +301,22 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
   const error = stepError(step);
   const steps = [t("step1"), t("step2"), t("step3")];
 
-  /** Rule name is generated from the two summary sentences (kept ≤150 chars). */
+  /**
+   * Rule name is generated from the two summary sentences. The builder lives in
+   * `@kanban/shared` so the API can regenerate the same title when a reference
+   * (status, position …) is renamed — one wording, no drift.
+   */
   function buildRuleName(): string {
-    const name = `${summaryWhen} → ${summaryThen}`;
-    return name.length > 150 ? `${name.slice(0, 147)}…` : name;
+    return buildRuleNameFromRefs({
+      triggerKey: triggerKey ?? "",
+      templateKey,
+      conditions: builtConditions,
+      actionKey: actionKey ?? "",
+      actionConfig,
+      resolveValue,
+      fallbackWhen: t("noTrigger"),
+      fallbackThen: t("noAction"),
+    });
   }
 
   function buildPayload(): RulePayload {

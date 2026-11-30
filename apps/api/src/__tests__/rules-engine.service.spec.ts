@@ -46,6 +46,7 @@ function makeEngine() {
   const categories = repo();
   const activityLogs = repo();
   const workSessions = repo();
+  const appCompanies = repo();
   const repos = [
     rules,
     issues,
@@ -58,6 +59,7 @@ function makeEngine() {
     categories,
     activityLogs,
     workSessions,
+    appCompanies,
   ];
   // rule-driven moves/assigns notify through the shared recipient policy
   const notifications = {
@@ -74,9 +76,11 @@ function makeEngine() {
     issues,
     comments,
     users,
+    labels,
     statuses,
     activityLogs,
     workSessions,
+    appCompanies,
     notifications,
   };
 }
@@ -611,11 +615,19 @@ describe("RulesEngineService.isStepOnlyMoveActive — the drag guard switch", ()
 });
 
 describe("RulesEngineService.taskTypeGateStatuses — the type-before-move gate", () => {
-  it("collects the status every active rule of that action names", async () => {
+  it("collects the status picked in step ①, ignoring an older action param", async () => {
     const { engine, rules } = makeEngine();
     rules.find.mockResolvedValue([
-      rule({ actionKey: "issue.require_task_type", actionConfig: { status: 1 } }),
-      rule({ id: 2, actionKey: "issue.require_task_type", actionConfig: { status: "3" } }),
+      rule({
+        actionKey: "issue.require_task_type",
+        conditions: [{ field: "to_status", operator: "=", value: "1" }],
+        actionConfig: { status: 99 }, // legacy value must not win over step ①
+      }),
+      rule({
+        id: 2,
+        actionKey: "issue.require_task_type",
+        conditions: [{ field: "from_status", operator: "=", value: "3" }],
+      }),
     ]);
 
     const gated = await engine.taskTypeGateStatuses();
@@ -626,11 +638,24 @@ describe("RulesEngineService.taskTypeGateStatuses — the type-before-move gate"
     });
   });
 
+  it("still gates the seeded rule that only has actionConfig.status", async () => {
+    const { engine, rules } = makeEngine();
+    rules.find.mockResolvedValue([
+      rule({ actionKey: "issue.require_task_type", actionConfig: { status: 1 } }),
+    ]);
+
+    expect([...(await engine.taskTypeGateStatuses())]).toEqual([1]);
+  });
+
   it("skips a rule whose status is missing or garbage instead of gating everything", async () => {
     const { engine, rules } = makeEngine();
     rules.find.mockResolvedValue([
       rule({ actionKey: "issue.require_task_type", actionConfig: {} }),
-      rule({ id: 2, actionKey: "issue.require_task_type", actionConfig: { status: "abc" } }),
+      rule({
+        id: 2,
+        actionKey: "issue.require_task_type",
+        conditions: [{ field: "to_status", operator: "=", value: "abc" }],
+      }),
       rule({ id: 3, actionKey: "issue.require_task_type", actionConfig: { status: 0 } }),
     ]);
 
@@ -695,10 +720,13 @@ describe("RulesEngineService.customerDeleteStatuses — the permanent-delete swi
 });
 
 describe("RulesEngineService.statusGates — the taskType set (field lock)", () => {
-  it("collects actionConfig.status of active rules, unfiltered by the asked statuses", async () => {
+  it("collects the step ① status, unfiltered by the asked statuses", async () => {
     const { engine, rules } = makeEngine();
     rules.find.mockResolvedValue([
-      rule({ actionKey: "issue.require_task_type", actionConfig: { status: 4 } }),
+      rule({
+        actionKey: "issue.require_task_type",
+        conditions: [{ field: "to_status", operator: "=", value: "4" }],
+      }),
     ]);
 
     // asked only about status 2 — status 4 must still show, so an empty set
@@ -712,7 +740,11 @@ describe("RulesEngineService.statusGates — the taskType set (field lock)", () 
     const { engine, rules } = makeEngine();
     rules.find.mockResolvedValue([
       rule({ actionKey: "issue.require_task_type", actionConfig: {} }),
-      rule({ id: 2, actionKey: "issue.require_task_type", actionConfig: { status: "abc" } }),
+      rule({
+        id: 2,
+        actionKey: "issue.require_task_type",
+        conditions: [{ field: "to_status", operator: "=", value: "abc" }],
+      }),
     ]);
 
     const gates = await engine.statusGates([1]);
@@ -1022,5 +1054,111 @@ describe("RulesEngineService.hideStaleRules — the board's hide policy", () => 
     rules.find.mockRejectedValue(new Error("connection lost"));
 
     expect(await engine.hideStaleRules()).toEqual([]);
+  });
+});
+
+describe("RulesEngineService.maDepletedLabel — the label comes from the rule, not code", () => {
+  it("reads the label named by the ACTIVE ma.depleted → add_label rule", async () => {
+    const { engine, rules, labels } = makeEngine();
+    rules.findOne.mockResolvedValue(
+      rule({
+        triggerKey: "ma.depleted",
+        actionKey: "issue.add_label",
+        actionConfig: { label: 9 },
+      }),
+    );
+    labels.findOne.mockResolvedValue({ id: 9, name: "MA หมดอายุ", color: "red" });
+
+    expect(await engine.maDepletedLabel()).toEqual({ id: 9, name: "MA หมดอายุ", color: "red" });
+    expect(rules.findOne).toHaveBeenCalledWith({
+      where: { triggerKey: "ma.depleted", actionKey: "issue.add_label", isActive: true },
+      order: { id: "ASC" },
+    });
+    expect(labels.findOne).toHaveBeenCalledWith({ where: { id: 9 } });
+  });
+
+  it.each([
+    ["no active rule", null, null],
+    ["garbage label id", { actionConfig: { label: "x" } }, null],
+    ["deleted label", { actionConfig: { label: 9 } }, "missing"],
+  ])("fails open when there is %s", async (_name, ruleOverride, labelResult) => {
+    const { engine, rules, labels } = makeEngine();
+    rules.findOne.mockResolvedValue(ruleOverride ? rule(ruleOverride) : null);
+    labels.findOne.mockResolvedValue(labelResult === "missing" ? null : { id: 9, name: "x" });
+
+    expect(await engine.maDepletedLabel()).toBeNull();
+  });
+
+  it("fails open when the rules or labels lookup breaks", async () => {
+    const { engine, rules, labels } = makeEngine();
+    rules.findOne.mockRejectedValue(new Error("db down"));
+    expect(await engine.maDepletedLabel()).toBeNull();
+
+    rules.findOne.mockResolvedValue(rule({ actionConfig: { label: 9 } }));
+    labels.findOne.mockRejectedValue(new Error("db down"));
+    expect(await engine.maDepletedLabel()).toBeNull();
+  });
+});
+
+describe("RulesEngineService.ensureMaDepletedLabels — the label becomes real on every card", () => {
+  const labelEntity = { id: 9, name: "MA หมดอายุ", color: "red" };
+  const pairRow = {
+    id: 1,
+    appId: 7,
+    companyId: 3,
+    maNotifiedAt: new Date("2026-11-30T01:00:00Z"),
+    cancelledAt: null,
+  };
+
+  function ready() {
+    const stubs = makeEngine();
+    stubs.rules.findOne.mockResolvedValue(
+      rule({ triggerKey: "ma.depleted", actionKey: "issue.add_label", actionConfig: { label: 9 } }),
+    );
+    stubs.labels.findOne.mockResolvedValue(labelEntity);
+    stubs.appCompanies.find.mockResolvedValue([pairRow]);
+    return stubs;
+  }
+
+  it("attaches the label to every LIVE card of the pair — relation + legacy label_id", async () => {
+    const { engine, issues } = ready();
+    const own = { id: 42, appId: 7, labelId: null, labels: [], customer: { companyId: 3 } };
+    const otherCompany = { id: 43, appId: 7, labelId: null, labels: [], customer: { companyId: 99 } };
+    issues.find.mockResolvedValue([own, otherCompany]);
+
+    await engine.ensureMaDepletedLabels();
+
+    expect(issues.save).toHaveBeenCalledTimes(1);
+    expect(own).toMatchObject({ labelId: 9, labels: [labelEntity] });
+    expect(otherCompany).toMatchObject({ labelId: null, labels: [] });
+    expect(issues.find).toHaveBeenCalledWith({
+      where: { appId: 7, deletedAt: expect.anything() },
+      relations: ["labels", "customer"],
+    });
+  });
+
+  it("is idempotent — a card that already has the label is not written again", async () => {
+    const { engine, issues } = ready();
+    issues.find.mockResolvedValue([
+      { id: 42, appId: 7, labelId: 9, labels: [labelEntity], customer: { companyId: 3 } },
+    ]);
+
+    await engine.ensureMaDepletedLabels();
+
+    expect(issues.save).not.toHaveBeenCalled();
+  });
+
+  it("does nothing without a depleted, non-cancelled pair and fails open on errors", async () => {
+    const { engine, appCompanies, issues } = ready();
+    appCompanies.find.mockResolvedValue([{ ...pairRow, maNotifiedAt: null }]);
+    await engine.ensureMaDepletedLabels();
+    expect(issues.save).not.toHaveBeenCalled();
+
+    appCompanies.find.mockResolvedValue([{ ...pairRow, cancelledAt: new Date() }]);
+    await engine.ensureMaDepletedLabels();
+    expect(issues.save).not.toHaveBeenCalled();
+
+    appCompanies.find.mockRejectedValue(new Error("db down"));
+    await expect(engine.ensureMaDepletedLabels()).resolves.toBeUndefined();
   });
 });
