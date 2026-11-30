@@ -124,7 +124,7 @@ import { useRouter } from "@/i18n/navigation";
 import { usePermissions } from "@/lib/permissions";
 import { useAuthStore } from "@/lib/auth-store";
 import { isApiError, errorMessage, apiFetchResponse } from "@/lib/api";
-import { DONE_STATUS_ID, type IssueTaskType } from "@kanban/shared";
+import { DONE_STATUS_ID, normalizeDigits, type IssueTaskType } from "@kanban/shared";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
 import RequirePermission from "@/components/require-permission";
 import ConfirmDialog from "@/components/confirm-dialog";
@@ -181,7 +181,8 @@ import {
 import { fetchLabels, createLabel, updateLabel, type Label } from "@/lib/labels-api";
 import { fetchCompanies, type Company } from "@/lib/apps-api";
 import { resolveStatusColor } from "@/lib/status-color";
-import { labelColorValue, labelContrast } from "@/lib/label-color";
+import { labelColorValue, labelChipInk } from "@/lib/label-color";
+import ColorPicker from "@/components/color-picker";
 import { Pagination } from "@/components/pagination";
 import AttachmentPreviewDialog from "@/components/attachment-preview-dialog";
 import { FilterPanel, type FilterOption, type FilterSectionData } from "@/components/filter-panel";
@@ -492,38 +493,34 @@ function ActualTimeCell({ issue }: { issue: BoardIssue }) {
   );
 }
 
-function labelColorKeys(theme: Theme): string[] {
-  const map = theme.custom.labelColors as Record<string, string>;
-  return Object.keys(map).filter((k) => k !== "default");
-}
-
 /**
- * Label chip used in the detail popup AND its label picker — the label's OWN
- * solid colour (`labelColorValue`) with a contrast colour overlaid on top.
- * The Kanban and folder MA chips use the same two helpers, so one label reads
- * identically on every surface; only the font metrics are Trello-like
- * (~12px / 600 / small radius). Nothing is hardcoded here.
+ * Trello-style label chip used in the detail popup AND its label picker —
+ * the label's OWN solid colour (`labelColorValue`) with readable text chosen
+ * by that colour (`labelChipInk`): dark same-hue letters on light fills, white
+ * letters on dark/saturated fills. Medium weight. The Kanban and folder MA
+ * chips use the same helpers, so one label reads identically on every surface.
+ * Nothing is hardcoded here.
  *
  * MUI paints a translucent BLACK overlay on a clickable Chip's :hover /
  * :focusVisible (`alpha(action.selected, ...)` — see Chip.js) with
  * `.MuiChip-root:hover` specificity (0,2,0), which beats a plain sx class
  * (0,1,0). `&&` lifts the re-assertion to (0,3,0); it must re-assert the SOLID
- * FILL or hovering would darken the chip again.
+ * FILL and the ink or hovering would darken the chip again.
  */
 function labelChipSx(color: string | null | undefined, theme: Theme) {
   const solid = labelColorValue(color, theme);
-  const contrast = labelContrast(color, theme);
+  const ink = labelChipInk(color, theme);
   return {
     bgcolor: solid,
-    color: contrast,
+    color: ink,
     border: "none",
     borderRadius: "4px",
     fontSize: "0.75rem",
-    fontWeight: 600,
+    fontWeight: 500,
     "& .MuiChip-label": { px: 1 },
     "&&:hover, &&:focus, &&.Mui-focusVisible, &&:active": {
       bgcolor: solid,
-      color: contrast,
+      color: ink,
     },
   };
 }
@@ -865,62 +862,66 @@ const TrelloCardContent = memo(function TrelloCardContent({
   return (
     <Box sx={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
       {/* แถวป้าย: แถบสีล้วน + chip/ข้อความชิดขวา — MA หมด (ชื่อ+sีจาก label
-          ใน master-data) ชนะ · สัญญาใกล้หมด = แดง "เหลือ N วัน" · งานค้าง = ส้ม */}
-      {(labelBars.length > 0 || maLabel || noticeDays != null) && (
+          ใน master-data) ชนะ · สัญญาใกล้หมด = แดง "เหลือ N วัน" · งานค้าง = ส้ม
+          · ปุ่ม "..." อยู่บนสุด มุมขวาของการ์ด (โชว์ตอน hover) */}
+      {(labelBars.length > 0 || maLabel || noticeDays != null || actions) && (
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, mb: 0.75, minWidth: 0 }}>
-          {labelBars.map((lbl) => (
-            <Tooltip key={lbl.id} title={lbl.name}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, minWidth: 0 }}>
+            {labelBars.map((lbl) => (
+              <Tooltip key={lbl.id} title={lbl.name}>
+                <Box
+                  sx={{
+                    width: 28,
+                    height: 8,
+                    flexShrink: 0,
+                    borderRadius: "4px",
+                    bgcolor: labelColorValue(lbl.color, theme),
+                  }}
+                />
+              </Tooltip>
+            ))}
+            {hiddenLabels.length > 0 && (
+              <Tooltip title={hiddenLabels.map((l) => l.name).join(", ")}>
+                <Box
+                  sx={{ width: 28, height: 8, flexShrink: 0, borderRadius: "4px", bgcolor: "text.disabled" }}
+                />
+              </Tooltip>
+            )}
+          </Box>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, ml: "auto", flexShrink: 0 }}>
+            {maLabel ? (
               <Box
                 sx={{
-                  width: 28,
-                  height: 8,
                   flexShrink: 0,
+                  bgcolor: labelColorValue(maLabel.color, theme),
+                  color: labelChipInk(maLabel.color, theme),
+                  px: 0.7,
+                  py: 0.2,
                   borderRadius: "4px",
-                  bgcolor: labelColorValue(lbl.color, theme),
-                }}
-              />
-            </Tooltip>
-          ))}
-          {hiddenLabels.length > 0 && (
-            <Tooltip title={hiddenLabels.map((l) => l.name).join(", ")}>
-              <Box
-                sx={{ width: 28, height: 8, flexShrink: 0, borderRadius: "4px", bgcolor: "text.disabled" }}
-              />
-            </Tooltip>
-          )}
-          {maLabel ? (
-            <Box
-              sx={{
-                ml: "auto",
-                flexShrink: 0,
-                bgcolor: labelColorValue(maLabel.color, theme),
-                color: labelContrast(maLabel.color, theme),
-                px: 0.7,
-                py: 0.2,
-                borderRadius: "4px",
-                fontSize: "0.72rem",
-                fontWeight: 600,
-                lineHeight: 1.2,
-              }}
-            >
-              {maLabel.name}
-            </Box>
-          ) : (
-            noticeDays != null && (
-              <Typography
-                sx={{
-                  ml: "auto",
-                  flexShrink: 0,
-                  color: expiringDays != null ? "error.main" : "warning.main",
-                  fontSize: "0.7rem",
-                  fontWeight: 700,
-                  lineHeight: 1,
+                  fontSize: "0.72rem",
+                  fontWeight: 500,
+                  lineHeight: 1.2,
                 }}
               >
-                {t(noticeKey, { days: noticeDays })}
-              </Typography>
-            )
-          )}
+                {maLabel.name}
+              </Box>
+            ) : (
+              noticeDays != null && (
+                <Typography
+                  sx={{
+                    flexShrink: 0,
+                    color: expiringDays != null ? "error.main" : "warning.main",
+                    fontSize: "0.7rem",
+                    fontWeight: 700,
+                    lineHeight: 1,
+                  }}
+                >
+                  {t(noticeKey, { days: noticeDays })}
+                </Typography>
+              )
+            )}
+            {actions}
+          </Box>
         </Box>
       )}
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, mb: 0.75 }}>
@@ -936,7 +937,6 @@ const TrelloCardContent = memo(function TrelloCardContent({
         >
           {issue.title}
         </Typography>
-        {actions}
       </Box>
       {issue.priorityName && (
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
@@ -1018,7 +1018,7 @@ const TrelloCardContent = memo(function TrelloCardContent({
                   <LockIcon sx={{ fontSize: 14, color: "warning.dark" }} />
                 </IconButton>
               ) : (
-                <LockIcon sx={{ fontSize: 14, color: "text.disabled" }} />
+                <LockIcon sx={{ fontSize: 14, color: "warning.dark" }} />
               ))}
             {timeVisible && (
               <Box sx={{ display: "flex", alignItems: "center", gap: 0.4 }}>
@@ -1061,7 +1061,6 @@ const TrelloCard = memo(function TrelloCard({
   onOpen,
   onEdit,
   onDelete,
-  onViewActivity,
   onUnlock,
 }: {
   issue: BoardIssue;
@@ -1076,7 +1075,6 @@ const TrelloCard = memo(function TrelloCard({
   onOpen?: (issue: BoardIssue) => void;
   onEdit?: (issue: BoardIssue) => void;
   onDelete?: (issue: BoardIssue) => void;
-  onViewActivity?: (issue: BoardIssue) => void;
   onUnlock?: (issue: BoardIssue) => void;
 }) {
   const {
@@ -1111,7 +1109,13 @@ const TrelloCard = memo(function TrelloCard({
    */
   const cardActions = useMemo(
     () =>
-      canEdit || canDelete || canUnlockIssue ? (
+      // No "..." when nothing actionable remains — a locked card has its edit
+      // and delete sealed, and the unlock action is retired, so its menu would
+      // be empty. An empty menu is worse than no button; unlock still counts
+      // here whenever that rule is ever re-enabled.
+      (canEdit && !issue.isLocked) ||
+      (canDelete && !issue.isLocked) ||
+      (issue.isLocked && canUnlockIssue) ? (
         <IconButton
           size="small"
           onClick={(e) => { e.stopPropagation(); setMenuAnchor(e.currentTarget); }}
@@ -1125,7 +1129,7 @@ const TrelloCard = memo(function TrelloCard({
           <MoreHorizIcon sx={{ fontSize: 16, color: "text.secondary" }} />
         </IconButton>
       ) : undefined,
-    [canEdit, canDelete, canUnlockIssue, hovered],
+    [canEdit, canDelete, canUnlockIssue, issue.isLocked, hovered],
   );
 
   return (
@@ -1204,12 +1208,7 @@ const TrelloCard = memo(function TrelloCard({
           <ListItemText>{t("edit")}</ListItemText>
         </MenuItem>
       )}
-      {canEdit && (
-        <MenuItem onClick={() => { setMenuAnchor(null); onViewActivity?.(issue); }}>
-          <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
-          <ListItemText>{t("history")}</ListItemText>
-        </MenuItem>
-      )}
+      {/* ประวัติอยู่ใน popup รายละเอียด (แท็บ "ประวัติ") แล้ว — ไม่ทำทางลัดซ้ำในเมนูการ์ด */}
       {issue.isLocked && canUnlockIssue && (
         <MenuItem onClick={() => { setMenuAnchor(null); onUnlock?.(issue); }}>
           <ListItemIcon><LockOpenIcon fontSize="small" color="warning" /></ListItemIcon>
@@ -1248,7 +1247,6 @@ const KanbanColumn = memo(function KanbanColumn({
   onOpenIssue,
   onEditIssue,
   onDeleteIssue,
-  onViewActivity,
   onUnlockIssue,
 }: {
   status: IssueStatus;
@@ -1278,7 +1276,6 @@ const KanbanColumn = memo(function KanbanColumn({
   onOpenIssue: (issue: BoardIssue) => void;
   onEditIssue: (issue: BoardIssue) => void;
   onDeleteIssue: (issue: BoardIssue) => void;
-  onViewActivity: (issue: BoardIssue) => void;
   onUnlockIssue: (issueId: number) => void;
 }) {
   const { setNodeRef: setDroppableNodeRef, isOver: isColumnOver } = useDroppable({
@@ -1420,7 +1417,6 @@ const KanbanColumn = memo(function KanbanColumn({
               onOpen={onOpenIssue}
               onEdit={onEditIssue}
               onDelete={onDeleteIssue}
-              onViewActivity={onViewActivity}
               onUnlock={handleUnlock}
             />
           ))}
@@ -2129,18 +2125,27 @@ function IssueDetailDialog({
   // Manual-entry fields are digits-only text inputs: a native `type="number"`
   // blanks its value on unsupported keystrokes, and MUI's small outlined input
   // reserves ~14px of padding per side — enough to hide typed digits in a
-  // compact field. Style the real <input> via slotProps (MUI v6) so the text
-  // area is wide enough and the value always renders.
-  const actualInputSx = { width: 64 };
+  // compact field. Size each box to the digits it realistically holds (hours
+  // can reach 3 digits, minutes are clamped to 0–59) and style the inner
+  // <input> through the documented slots (`input` = OutlinedInput,
+  // `htmlInput` = native attrs). `normalizeDigits` (in the onChange below)
+  // keeps Thai/full-width/Arabic numerals visible instead of blanking them.
+  // px (not `ch`) on purpose: the root inherits 16px while the inner input is
+  // 14px, so a `ch`-based width would be measured with the wrong font size.
+  const hoursInputSx = { width: 44 };
+  const minutesInputSx = { width: 38 };
   const actualInputSlotProps = {
+    input: {
+      sx: {
+        "& .MuiInputBase-input": {
+          px: 1,
+          textAlign: "right",
+        },
+      },
+    },
     htmlInput: {
       inputMode: "numeric" as const,
       placeholder: "0",
-      sx: {
-        paddingLeft: 8,
-        paddingRight: 8,
-        textAlign: "right",
-      },
     },
   };
 
@@ -2585,7 +2590,14 @@ function IssueDetailDialog({
               <Typography variant="caption" color="text.secondary" display="block">
                 {t("detail.app")}
               </Typography>
-              <Typography variant="body2" sx={{ mt: 0.5, color: current?.appName ? "text.primary" : "text.secondary" }}>
+              <Typography
+                variant="body2"
+                sx={{
+                  mt: 0.5,
+                  fontWeight: 600,
+                  color: current?.appName ? "text.primary" : "text.secondary",
+                }}
+              >
                 {emptyLabel(current?.appName)}
               </Typography>
             </Grid>
@@ -2686,7 +2698,7 @@ function IssueDetailDialog({
                 >
                   <Typography
                     variant="body2"
-                    sx={{ fontWeight: 600, color: draftPriorityName ? "text.primary" : "text.secondary" }}
+                    sx={{ color: draftPriorityName ? "text.primary" : "text.secondary" }}
                   >
                     {draftPriorityName
                       ? priorityLabel(t, draftPriorityName)
@@ -2862,7 +2874,6 @@ function IssueDetailDialog({
                     deleteIcon={<CancelIcon sx={{ fontSize: 14 }} />}
                     sx={{
                       ...labelChipSx(labelColorById.get(l.id) ?? l.color, theme),
-                      fontWeight: 600,
                       cursor: "pointer",
                     }}
                   />
@@ -2885,7 +2896,6 @@ function IssueDetailDialog({
                 size="small"
                 sx={{
                   ...labelChipSx(current.labelColor, theme),
-                  fontWeight: 600,
                 }}
               />
             ) : (
@@ -2953,9 +2963,9 @@ function IssueDetailDialog({
                                 size="small"
                                 type="text"
                                 value={actualHours}
-                                onChange={(e) => setActualHours(e.target.value.replace(/\D/g, ""))}
+                                onChange={(e) => setActualHours(normalizeDigits(e.target.value))}
                                 disabled={saving || savingActual}
-                                sx={actualInputSx}
+                                sx={hoursInputSx}
                                 slotProps={actualInputSlotProps}
                               />
                               <Typography variant="caption" color="text.secondary">
@@ -2965,9 +2975,9 @@ function IssueDetailDialog({
                                 size="small"
                                 type="text"
                                 value={actualMinutes}
-                                onChange={(e) => setActualMinutes(e.target.value.replace(/\D/g, ""))}
+                                onChange={(e) => setActualMinutes(normalizeDigits(e.target.value))}
                                 disabled={saving || savingActual}
-                                sx={actualInputSx}
+                                sx={minutesInputSx}
                                 slotProps={actualInputSlotProps}
                               />
                               <Typography variant="caption" color="text.secondary">
@@ -3353,7 +3363,6 @@ function IssueDetailDialog({
                       sx={{
                         ...labelChipSx(labelColorById.get(l.id) ?? l.color, theme),
                         flex: 1,
-                        fontWeight: 600,
                       }}
                     />
                     {canEditLabel && (
@@ -3381,24 +3390,11 @@ function IssueDetailDialog({
                     onChange={(e) => setNewLabelName(e.target.value)}
                     fullWidth
                   />
-                  <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
-                    {labelColorKeys(theme).map((c) => (
-                      <Box
-                        key={c}
-                        onClick={() => setNewLabelColor(c)}
-                        title={c}
-                        sx={{
-                          width: 24,
-                          height: 24,
-                          borderRadius: "50%",
-                          bgcolor: labelColorValue(c, theme),
-                          cursor: "pointer",
-                          border: newLabelColor === c ? "2px solid" : "1px solid",
-                          borderColor: newLabelColor === c ? "primary.main" : "divider",
-                        }}
-                      />
-                    ))}
-                  </Box>
+                  <ColorPicker
+                    value={newLabelColor}
+                    onChange={(color) => setNewLabelColor(color)}
+                    previewName={newLabelName}
+                  />
                   <Box sx={{ display: "flex", gap: 1 }}>
                     <Button
                       size="small"
@@ -3823,7 +3819,6 @@ function LabelEditDialog({
   const t = useTranslations("Boards");
   const [name, setName] = useState("");
   const [color, setColor] = useState("default");
-  const theme = useTheme();
 
   useEffect(() => {
     if (label) {
@@ -3837,32 +3832,11 @@ function LabelEditDialog({
       <DialogTitle>{t("editLabel")}</DialogTitle>
       <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 1.5, pt: 1 }}>
         <TextField fullWidth label={t("labelName")} value={name} onChange={(e) => setName(e.target.value)} />
-        <Box>
-          <Typography variant="caption" color="text.secondary">{t("color")}</Typography>
-          <Box sx={{ display: "flex", gap: 0.75, flexWrap: "wrap", mt: 0.5 }}>
-            {labelColorKeys(theme).map((c) => (
-              <Tooltip key={c} title={c}>
-                <Box
-                  onClick={() => setColor(c)}
-                  sx={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: "50%",
-                    bgcolor: labelColorValue(c, theme),
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    border: color === c ? "2px solid" : "1px solid",
-                    borderColor: color === c ? "primary.main" : "divider",
-                  }}
-                >
-                  {color === c && <CheckIcon sx={{ fontSize: 14, color: labelContrast(c, theme) }} />}
-                </Box>
-              </Tooltip>
-            ))}
-          </Box>
-        </Box>
+        <ColorPicker
+          value={color}
+          onChange={(next) => setColor(next)}
+          previewName={name}
+        />
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t("cancel")}</Button>
@@ -3913,6 +3887,10 @@ function BoardFilterPanel({
   selectedCompanyIds,
   selectedAssigneeIds,
   selectedReporterIds,
+  onlyUndone,
+  onlyStale,
+  onlyMaDepleted,
+  onlyExpiring,
   isCustomer,
   countsByGroup,
   onGroupOpen,
@@ -3924,6 +3902,10 @@ function BoardFilterPanel({
   onToggleCompany,
   onToggleAssignee,
   onToggleReporter,
+  onToggleUndone,
+  onToggleStale,
+  onToggleMaDepleted,
+  onToggleExpiring,
 }: {
   anchorEl: HTMLElement | null;
   open: boolean;
@@ -3941,6 +3923,11 @@ function BoardFilterPanel({
   selectedCompanyIds: number[];
   selectedAssigneeIds: string[];
   selectedReporterIds: string[];
+  /** "สถานะงาน" — the four card-signal checkboxes (AND-combined). */
+  onlyUndone: boolean;
+  onlyStale: boolean;
+  onlyMaDepleted: boolean;
+  onlyExpiring: boolean;
   isCustomer: boolean;
   /** lazily loaded per opened group, from GET /issues/counts */
   countsByGroup: Record<string, Record<string, number>>;
@@ -3953,6 +3940,10 @@ function BoardFilterPanel({
   onToggleCompany: (companyId: number) => void;
   onToggleAssignee: (userId: string) => void;
   onToggleReporter: (userId: string) => void;
+  onToggleUndone: () => void;
+  onToggleStale: () => void;
+  onToggleMaDepleted: () => void;
+  onToggleExpiring: () => void;
 }) {
   const t = useTranslations("Boards");
   const theme = useTheme();
@@ -3967,7 +3958,11 @@ function BoardFilterPanel({
     selectedAppIds.length +
     selectedCompanyIds.length +
     selectedAssigneeIds.length +
-    selectedReporterIds.length;
+    selectedReporterIds.length +
+    Number(onlyUndone) +
+    Number(onlyStale) +
+    Number(onlyMaDepleted) +
+    Number(onlyExpiring);
   const startsOpen = (count: number, fallback: boolean) =>
     totalSelected > 0 ? count > 0 : fallback;
 
@@ -4063,6 +4058,43 @@ function BoardFilterPanel({
   }));
 
   /**
+   * "สถานะงาน" — the four signals already painted on each card. Every option
+   * is a server-side flag (never an in-memory filter) because columns page 20
+   * cards and `/issues/counts` must agree. No per-option count is sent: the
+   * panel renders counts only when supplied, and these flags are cheap toggles.
+   */
+  const workOptions: FilterOption[] = [
+    {
+      id: "undone",
+      label: t("filter.onlyUndone"),
+      checked: onlyUndone,
+      onToggle: onToggleUndone,
+      start: <ViewKanbanIcon sx={{ fontSize: 16, flexShrink: 0, color: "primary.main" }} />,
+    },
+    {
+      id: "stale",
+      label: t("filter.onlyStale"),
+      checked: onlyStale,
+      onToggle: onToggleStale,
+      start: <ReportProblemOutlinedIcon sx={{ fontSize: 16, flexShrink: 0, color: "warning.main" }} />,
+    },
+    {
+      id: "maDepleted",
+      label: t("filter.onlyMaDepleted"),
+      checked: onlyMaDepleted,
+      onToggle: onToggleMaDepleted,
+      start: <FlagIcon sx={{ fontSize: 16, flexShrink: 0, color: "error.main" }} />,
+    },
+    {
+      id: "expiring",
+      label: t("filter.onlyExpiring"),
+      checked: onlyExpiring,
+      onToggle: onToggleExpiring,
+      start: <AccessTimeIcon sx={{ fontSize: 16, flexShrink: 0, color: "error.main" }} />,
+    },
+  ];
+
+  /**
    * หน้าที่ของหน้านี้เหลือแค่ **เรียงลำดับ section + คำนวณ `initialOpen`** —
    * ส่วน chrome (หัว panel / chip นับจำนวน / ปุ่ม "ล้างทั้งหมด") อยู่ที่
    * `components/filter-panel.tsx` แชร์กับทุกหน้า
@@ -4075,6 +4107,18 @@ function BoardFilterPanel({
       count: selectedStatusIds.length,
       options: statusOptions,
       initialOpen: startsOpen(selectedStatusIds.length, true),
+    },
+    {
+      key: "work",
+      title: t("filter.sectionWork"),
+      icon: <ReportProblemOutlinedIcon sx={{ fontSize: 18 }} />,
+      count:
+        Number(onlyUndone) +
+        Number(onlyStale) +
+        Number(onlyMaDepleted) +
+        Number(onlyExpiring),
+      options: workOptions,
+      initialOpen: onlyUndone || onlyStale || onlyMaDepleted || onlyExpiring,
     },
     {
       key: "app",
@@ -4833,10 +4877,6 @@ function KanbanView({
     setDetailIssue(null);
     setIssueToDelete(issue);
   }, []);
-  const openDetailHistory = useCallback((issue: BoardIssue) => {
-    setDetailIssue(issue);
-    setDetailTab("history");
-  }, []);
 
   // Stable ids for the column SortableContext — a fresh array per render would
   // rebuild its context value and re-render every column underneath.
@@ -4929,7 +4969,6 @@ function KanbanView({
                 onOpenIssue={openDetailComments}
                 onEditIssue={openDetailComments}
                 onDeleteIssue={handleDeleteIssueClick}
-                onViewActivity={openDetailHistory}
                 onUnlockIssue={handleUnlockIssue}
               />
             ))}
@@ -6083,12 +6122,12 @@ function FolderView({
                             ml: "auto",
                             flexShrink: 0,
                             bgcolor: labelColorValue(maLabel.color, theme),
-                            color: labelContrast(maLabel.color, theme),
+                            color: labelChipInk(maLabel.color, theme),
                             px: 0.7,
                             py: 0.2,
                             borderRadius: "4px",
                             fontSize: "0.72rem",
-                            fontWeight: 600,
+                            fontWeight: 500,
                             lineHeight: 1.2,
                           }}
                         >
@@ -6406,6 +6445,14 @@ function BoardsPageInner() {
   const [drillFilters, setDrillFilters] = useState<DrillIssueFilters>(seeded.drill);
   /** Toolbar date range — filters cards by the date printed on each card. */
   const [dateRange, setDateRange] = useState<DateRangeValue>({ from: "", to: "" });
+  /**
+   * "สถานะงาน" panel flags. "ยังไม่เสร็จ" reuses `drill.notDone` so the chip
+   * from a dashboard drill and the checkbox can never disagree; the other
+   * three are plain local toggles. All four ride the shared `query` below.
+   */
+  const [onlyStale, setOnlyStale] = useState(false);
+  const [onlyMaDepleted, setOnlyMaDepleted] = useState(false);
+  const [onlyExpiring, setOnlyExpiring] = useState(false);
 
   /**
    * THE single source of issue conditions. Search is debounced here (not in
@@ -6433,6 +6480,9 @@ function BoardsPageInner() {
         to: dateRange.to || drillFilters.createdTo,
       },
       cardOrder,
+      stale: onlyStale,
+      maDepleted: onlyMaDepleted,
+      expiring: onlyExpiring,
     }),
     [
       debouncedSearch,
@@ -6447,6 +6497,9 @@ function BoardsPageInner() {
       dateRange.from,
       dateRange.to,
       cardOrder,
+      onlyStale,
+      onlyMaDepleted,
+      onlyExpiring,
     ],
   );
   const queryKey = JSON.stringify(query);
@@ -6509,6 +6562,9 @@ function BoardsPageInner() {
     setSearchQuery("");
     setDrillFilters(EMPTY_DRILL_FILTERS);
     setDateRange({ from: "", to: "" });
+    setOnlyStale(false);
+    setOnlyMaDepleted(false);
+    setOnlyExpiring(false);
     setFilterCounts({});
   }, []);
   const { notify } = useNotification();
@@ -6596,6 +6652,13 @@ function BoardsPageInner() {
         : [...prev, userId],
     );
   };
+
+  /** "สถานะงาน" — notDone is the drill state already shown as a chip. */
+  const handleToggleUndone = () =>
+    setDrillFilters((prev) => ({ ...prev, notDone: !prev.notDone }));
+  const handleToggleStale = () => setOnlyStale((v) => !v);
+  const handleToggleMaDepleted = () => setOnlyMaDepleted((v) => !v);
+  const handleToggleExpiring = () => setOnlyExpiring((v) => !v);
 
   const handleToggleCategoryFilter = (categoryId: number) => {
     setSelectedCategoryIds((prev) =>
@@ -6838,6 +6901,27 @@ function BoardsPageInner() {
         onDelete: () => setDrillFilters((p) => ({ ...p, noPriority: false })),
       });
     }
+    if (onlyStale) {
+      chips.push({
+        key: "work-stale",
+        label: t("filter.onlyStale"),
+        onDelete: () => setOnlyStale(false),
+      });
+    }
+    if (onlyMaDepleted) {
+      chips.push({
+        key: "work-ma-depleted",
+        label: t("filter.onlyMaDepleted"),
+        onDelete: () => setOnlyMaDepleted(false),
+      });
+    }
+    if (onlyExpiring) {
+      chips.push({
+        key: "work-expiring",
+        label: t("filter.onlyExpiring"),
+        onDelete: () => setOnlyExpiring(false),
+      });
+    }
     return chips;
   }, [
     statuses,
@@ -6854,6 +6938,10 @@ function BoardsPageInner() {
     selectedAssigneeIds,
     selectedReporterIds,
     drillFilters,
+    onlyStale,
+    onlyMaDepleted,
+    onlyExpiring,
+    t,
     ft,
     theme,
   ]);
@@ -7231,10 +7319,18 @@ function BoardsPageInner() {
             selectedCompanyIds={selectedCompanyIds}
             selectedAssigneeIds={selectedAssigneeIds}
             selectedReporterIds={selectedReporterIds}
+            onlyUndone={drillFilters.notDone}
+            onlyStale={onlyStale}
+            onlyMaDepleted={onlyMaDepleted}
+            onlyExpiring={onlyExpiring}
             isCustomer={isCustomer}
             countsByGroup={filterCounts}
             onGroupOpen={handleFilterGroupOpen}
             onClearAll={handleClearAllFilters}
+            onToggleUndone={handleToggleUndone}
+            onToggleStale={handleToggleStale}
+            onToggleMaDepleted={handleToggleMaDepleted}
+            onToggleExpiring={handleToggleExpiring}
             onToggleStatus={handleToggleStatusFilter}
             onTogglePriority={handleTogglePriorityFilter}
             onToggleCategory={handleToggleCategoryFilter}

@@ -22,8 +22,9 @@ import AddIcon from "@mui/icons-material/Add";
 import EditIcon from "@mui/icons-material/Edit";
 import DeleteIcon from "@mui/icons-material/Delete";
 import SearchIcon from "@mui/icons-material/Search";
-import type { Theme } from "@mui/material/styles";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
+import ColorPicker from "@/components/color-picker";
+import { labelColorValue } from "@/lib/label-color";
 import DataTable, {
   DataTableBody,
   DataTableCell,
@@ -47,18 +48,6 @@ import {
 } from "@/lib/labels-api";
 
 const PAGE_SIZE = 10;
-
-/** Resolves a stored colour name (e.g. "pink") to a theme colour — no hex here. */
-function labelColorValue(color: string | null | undefined, theme: Theme): string {
-  const map = theme.custom.labelColors as Record<string, string>;
-  return map[color ?? "default"] ?? color ?? theme.palette.grey[400];
-}
-
-/** Swatch keys offered in the colour picker ("default" is the fallback only). */
-function labelColorKeys(theme: Theme): string[] {
-  const map = theme.custom.labelColors as Record<string, string>;
-  return Object.keys(map).filter((key) => key !== "default");
-}
 
 export default function LabelsPage() {
   const t = useTranslations("Labels");
@@ -348,12 +337,11 @@ export default function LabelsPage() {
                   <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                     {t("colorLabel")}
                   </Typography>
-                  <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
-                    <LabelSwatches
-                      value={form.color}
-                      onChange={(color) => setForm({ ...form, color })}
-                    />
-                  </Box>
+                  <ColorPicker
+                    value={form.color}
+                    onChange={(color) => setForm({ ...form, color })}
+                    previewName={form.name}
+                  />
                 </Box>
               </Box>
             </DialogContent>
@@ -394,36 +382,3 @@ export default function LabelsPage() {
   );
 }
 
-/** Colour swatches for the add/edit dialog, reading the theme palette. */
-function LabelSwatches({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (color: string) => void;
-}) {
-  const theme = useTheme();
-  return (
-    <>
-      {labelColorKeys(theme).map((key) => (
-        <Box
-          key={key}
-          component="button"
-          type="button"
-          aria-label={key}
-          onClick={() => onChange(key)}
-          sx={{
-            width: 28,
-            height: 28,
-            borderRadius: "50%",
-            p: 0,
-            border: "2px solid",
-            borderColor: value === key ? "primary.main" : "divider",
-            bgcolor: labelColorValue(key, theme),
-            cursor: "pointer",
-          }}
-        />
-      ))}
-    </>
-  );
-}

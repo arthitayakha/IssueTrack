@@ -64,6 +64,10 @@ interface IssueListQuery {
   reporterIds?: string;
   taskTypes?: string;
   noTaskType?: string;
+  /** Board panel's "สถานะงาน" checkboxes — all AND-combined. */
+  stale?: string;
+  maDepleted?: string;
+  expiring?: string;
   createdFrom?: string;
   createdTo?: string;
   completedFrom?: string;
@@ -101,6 +105,9 @@ function parseIssueListQuery(query: IssueListQuery) {
       taskTypes: parseTaskTypes(query.taskTypes),
       noTaskType: parseNoTaskType(query.noTaskType),
       notDone: flag(query.notDone),
+      stale: flag(query.stale),
+      maDepleted: flag(query.maDepleted),
+      expiring: flag(query.expiring),
       createdFrom: query.createdFrom,
       createdTo: query.createdTo,
       completedFrom: query.completedFrom,

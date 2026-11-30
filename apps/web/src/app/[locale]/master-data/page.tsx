@@ -1836,6 +1836,7 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
                 <ColorPicker
                   value={statusForm.color}
                   onChange={(color) => setStatusForm({ ...statusForm, color })}
+                  previewName={statusForm.name}
                 />
 
               </Box>
@@ -1894,6 +1895,7 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
                 <ColorPicker
                   value={labelForm.color}
                   onChange={(color) => setLabelForm({ ...labelForm, color })}
+                  previewName={labelForm.name}
                 />
               </Box>
             </DialogContent>

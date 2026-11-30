@@ -9,6 +9,24 @@ import { todayIso } from "../../common/dates";
 import { DONE_STATUS_ID } from "../../common/done-moves";
 
 /**
+ * Whole days a card has sat in its current status — the same floor-of-ms
+ * arithmetic the board's `staleDaysFor()` uses, so the bell's "ค้าง N วัน"
+ * number and the amber chip on the card can never disagree. Null when the
+ * stamp is missing or unreadable (the caller then falls back to the rule's
+ * configured days instead of ringing with a nonsense count).
+ */
+function sittingDays(
+  statusChangedAt: Date | string | null | undefined,
+  nowMs: number,
+): number | null {
+  if (!statusChangedAt) return null;
+  const since = new Date(statusChangedAt).getTime();
+  if (!Number.isFinite(since)) return null;
+  const days = Math.floor((nowMs - since) / 86_400_000);
+  return days > 0 ? days : null;
+}
+
+/**
  * The daily bell for stale cards — **the only caller** of
  * `NotificationsService.notifyStaleCard()`.
  *
@@ -19,7 +37,9 @@ import { DONE_STATUS_ID } from "../../common/done-moves";
  * notifies the assignee + every admin, and stamps them again. So a stuck card
  * rings **every day until it reaches เสร็จสิ้น**: moving it away clears the
  * stamp and restarts the day count (wherever `status_changed_at` is written),
- * and a rule pointed at the done column is skipped entirely.
+ * and a rule pointed at the done column is skipped entirely. The day count in
+ * the notification is the card's REAL age (from `status_changed_at`), not the
+ * rule's threshold — that threshold only decides which cards qualify.
  *
  * Fail-open by design — no rules, a paused rule, an unreadable rules table or
  * a broken DB round are all no-ops; a sweep must never take the API down
@@ -64,11 +84,14 @@ export class StaleCardsService {
       },
       relations: ["status"],
     });
+    const nowMs = Date.now();
     for (const issue of cards) {
       await this.notifications.notifyStaleCard({
         issue,
         statusName: issue.status?.name ?? null,
-        days: rule.days,
+        // Show how long THIS card has really sat (14/23/26 วัน…), not the
+        // rule's 7-day threshold that got it selected in the first place.
+        days: sittingDays(issue.statusChangedAt, nowMs) ?? rule.days,
       });
       // stamp after the bell: notify() is best-effort and never throws, so a
       // stamp failure only means a rare second ring next round — the reverse

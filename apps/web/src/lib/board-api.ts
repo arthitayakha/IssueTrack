@@ -52,6 +52,10 @@ export interface BoardIssueQuery {
   /** An explicit toolbar range wins over a dashboard drill's window. */
   dateRange: { from: string; to: string };
   cardOrder: "asc" | "desc";
+  /** "สถานะงาน" panel flags — AND-combined, applied server-side. */
+  stale?: boolean;
+  maDepleted?: boolean;
+  expiring?: boolean;
 }
 
 export interface IssueStatus {
@@ -302,6 +306,10 @@ export interface IssueFetchFilters {
   completedFrom?: string;
   completedTo?: string;
   notDone?: boolean;
+  /** Board filter panel — "สถานะงาน" (AND-combined with notDone). */
+  stale?: boolean;
+  maDepleted?: boolean;
+  expiring?: boolean;
   /** Board/folder hide policy; the table deliberately never sends it. */
   hideStaleDone?: boolean;
   /** Whitelisted server-side sort. */
@@ -353,6 +361,9 @@ export function buildIssueParams(
   if (filters?.noPriority) params.set("noPriority", "1");
   if (filters?.noStatus) params.set("noStatus", "1");
   if (filters?.notDone) params.set("notDone", "1");
+  if (filters?.stale) params.set("stale", "1");
+  if (filters?.maDepleted) params.set("maDepleted", "1");
+  if (filters?.expiring) params.set("expiring", "1");
   if (filters?.createdFrom) params.set("createdFrom", filters.createdFrom);
   if (filters?.createdTo) params.set("createdTo", filters.createdTo);
   if (filters?.completedFrom) params.set("completedFrom", filters.completedFrom);
@@ -429,6 +440,9 @@ export async function fetchBoardIssues(
     assigneeIds: query.assigneeIds,
     reporterIds: query.reporterIds,
     notDone: query.drill.notDone,
+    stale: query.stale,
+    maDepleted: query.maDepleted,
+    expiring: query.expiring,
     createdFrom: query.dateRange.from || query.drill.createdFrom || undefined,
     createdTo: query.dateRange.to || query.drill.createdTo || undefined,
     completedFrom: query.drill.completedFrom || undefined,
@@ -473,6 +487,9 @@ export async function fetchIssueGroupCounts(
     assigneeIds: query.assigneeIds,
     reporterIds: query.reporterIds,
     notDone: query.drill.notDone,
+    stale: query.stale,
+    maDepleted: query.maDepleted,
+    expiring: query.expiring,
     createdFrom: query.dateRange.from || query.drill.createdFrom || undefined,
     createdTo: query.dateRange.to || query.drill.createdTo || undefined,
     completedFrom: query.drill.completedFrom || undefined,

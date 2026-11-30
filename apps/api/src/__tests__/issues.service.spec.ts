@@ -119,6 +119,7 @@ function makeService() {
   const apps = {
     isPairExpired: jest.fn().mockResolvedValue(false),
     maDepletedPairs: jest.fn().mockResolvedValue(new Set<string>()),
+    daysLeftForPairs: jest.fn().mockResolvedValue(new Map<string, number>()),
   };
   // permanent customer deletes unlink attachment files before the cascade
   const attachments = { removeAllForIssue: jest.fn().mockResolvedValue(undefined) };
@@ -1363,6 +1364,119 @@ describe("IssuesService.findAll — ?hideStaleDone=1 cuts stale cards for the bo
 
     expect(rulesEngine.hideStaleRules).toHaveBeenCalled();
     expect(whereCalls(issues).some(([sql]) => String(sql).includes("NOT ("))).toBe(false);
+  });
+});
+
+describe("IssuesService.findAll — the board's \"สถานะงาน\" filters", () => {
+  const PARAMS = { page: 1, limit: 20 };
+
+  function builderOf(issues: { createQueryBuilder: jest.Mock }) {
+    return issues.createQueryBuilder.mock.results.at(-1)?.value;
+  }
+
+  function matchingIdsParam(issues: { createQueryBuilder: jest.Mock }): number[] | undefined {
+    const calls: unknown[][] = builderOf(issues)?.andWhere?.mock.calls ?? [];
+    const clause = calls.find(([sql]) => String(sql).includes("matchingIds"));
+    return clause ? (clause[1] as { matchingIds: number[] }).matchingIds : undefined;
+  }
+
+  it("?stale=1 keeps only cards an active notify_stale rule covers", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    rulesEngine.staleRules.mockResolvedValue([
+      { statusId: 4, days: 7 },
+      { statusId: 7, days: 3 },
+    ]);
+
+    await service.findAll(PARAMS, [], null, undefined, { stale: true });
+
+    const calls: unknown[][] = builderOf(issues).andWhere.mock.calls;
+    const clause = calls.find(([sql]) => String(sql).includes("staleStatus0"));
+    expect(clause).toBeDefined();
+    const [sql, params] = clause as [string, Record<string, unknown>];
+    expect(sql).toContain("staleStatus1");
+    expect(sql).toContain(" OR ");
+    expect(sql).toContain("issue.status_changed_at IS NOT NULL");
+    expect(params.staleStatus0).toBe(4);
+    expect(params.staleStatus1).toBe(7);
+    expect((params.staleCutoff0 as Date).getTime()).toBeLessThan(Date.now());
+  });
+
+  it("?stale=1 matches nothing when no rule is active — a positive filter may not fall back to everything", async () => {
+    const { service, issues } = makeService();
+
+    await service.findAll(PARAMS, [], null, undefined, { stale: true });
+
+    const calls: unknown[][] = builderOf(issues).andWhere.mock.calls;
+    expect(calls.some(([sql]) => String(sql) === "1 = 0")).toBe(true);
+  });
+
+  it("?maDepleted=1 keeps only cards with a latched pair AND an active label rule", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([
+        { id: 11, appId: 1, statusId: 2, companyId: 3 },
+        { id: 12, appId: 9, statusId: 2, companyId: 8 },
+      ])
+      .mockResolvedValue([]);
+    apps.maDepletedPairs.mockResolvedValue(new Set(["1:3"]));
+    rulesEngine.maDepletedLabel.mockResolvedValue({ id: 5, name: "MA หมดอายุ", color: "#c62828" });
+
+    await service.findAll(PARAMS, [], null, undefined, { maDepleted: true });
+
+    expect(apps.maDepletedPairs).toHaveBeenCalled();
+    expect(matchingIdsParam(issues)).toEqual([11]);
+  });
+
+  it("?maDepleted=1 matches nothing when the label rule is paused, even with a latched pair", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([{ id: 11, appId: 1, statusId: 2, companyId: 3 }])
+      .mockResolvedValue([]);
+    apps.maDepletedPairs.mockResolvedValue(new Set(["1:3"]));
+    rulesEngine.maDepletedLabel.mockResolvedValue(null);
+
+    await service.findAll(PARAMS, [], null, undefined, { maDepleted: true });
+
+    expect(matchingIdsParam(issues)).toEqual([-1]);
+  });
+
+  it("?expiring=1 keeps the 1–7-day window and drops done cards", async () => {
+    const { service, issues, apps } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([
+        { id: 11, appId: 1, statusId: 2, companyId: 3 }, // 5 วัน → keep
+        { id: 12, appId: 9, statusId: 2, companyId: 8 }, // 12 วัน → drop
+        { id: 13, appId: 1, statusId: 4, companyId: 3 }, // เสร็จสิ้น → drop
+      ])
+      .mockResolvedValue([]);
+    apps.daysLeftForPairs.mockResolvedValue(
+      new Map([
+        ["1:3", 5],
+        ["9:8", 12],
+      ]),
+    );
+
+    await service.findAll(PARAMS, [], null, undefined, { expiring: true });
+
+    expect(apps.daysLeftForPairs).toHaveBeenCalled();
+    expect(matchingIdsParam(issues)).toEqual([11]);
+  });
+
+  it("never touches the pair lookups without a flag — every other list stays unchanged", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+
+    await service.findAll(PARAMS, [], null, undefined, {});
+
+    expect(rulesEngine.staleRules).not.toHaveBeenCalled();
+    expect(apps.maDepletedPairs).not.toHaveBeenCalled();
+    expect(apps.daysLeftForPairs).not.toHaveBeenCalled();
+    expect(matchingIdsParam(issues)).toBeUndefined();
   });
 });
 

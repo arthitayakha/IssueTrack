@@ -347,6 +347,23 @@ category.view, board.view
 
 ---
 
+## 12. ตัวกรองบอร์ด — "สถานะงาน" (อัปเดต 2026-11-30)
+
+**หลักการ:** ฟิวเตอร์ต้องตรงกับ**เงื่อนไขที่วาดสัญญาณบนการ์ดเป๊ะ** — ไม่ใช่แค่ใส่ปุ่มกรองแล้วคำอธิบายคลาดเคลื่อน · และต้องอยู่ฝั่ง API เพราะคอลัมน์โหลดหน้าละ 20 ใบ + `GET /issues/counts` ใช้ builder ตัวเดียวกัน ถ้ากรองใน browser จะเพี้ยนตอน "โหลดเพิ่ม" และเลขหัวคอลัมน์จะไม่ตรง
+
+- **section ใหม่** ใน popover ตัวกรองของ `/boards` ถัดจาก "สถานะ" ชื่อ **สถานะงาน** มี 4 checkbox **กดหลายตัว = AND**:
+  - **ยังไม่เสร็จ** → `?notDone=1` (`status_id <> เสร็จสิ้น OR IS NULL`) — ใช้ state `query.drill.notDone` ตัวเดียวกับ chip ของ dashboard drill (ไม่มี state ซ้ำ)
+  - **งานค้าง** → `?stale=1` = OR จาก `rulesEngine.staleRules()` (`status_id = X AND status_changed_at <= now-N วัน`) ตรงกับป้ายส้ม "ค้าง N วัน" · **ไม่มีกฎ active → `1 = 0`** (ฟิวเตอร์เชิงบวกห้าม fallback เป็น "ทั้งหมด" แบบที่ `hideStaleDone` ทำ)
+  - **MA หมดอายุ** → `?maDepleted=1` = latch `AppsService.maDepletedPairs()` **และ** มี `rulesEngine.maDepletedLabel()` active — pause กฎป้าย → ป้ายหายและฟิวเตอร์ว่างด้วย (ตรงกับที่เห็น)
+  - **ใกล้หมดอายุ (1–7 วัน)** → `?expiring=1` = `AppsService.daysLeftForPairs()` ในช่วง 1..7 และตัดคอลัมน์เสร็จสิ้นออก (ตรงกับกรอบแดง)
+- **กลไก flag คู่**: builder เก็บแถวที่ผ่านฟิวเตอร์อื่นแล้ว (select `id`/`app_id`/`status_id`/`company_id`) → ถาม `AppsService` → ค่อย `issue.id IN (…)` (ไม่มีแถวตรง = `[-1]` เพราะ `IN ()` เขียน SQL ไม่ได้) — **ไม่จำลองสูตรอายุสัญญา/MA ลง SQL** เพื่อไม่ให้เพี้ยนจาก `/systems`
+- ทุก flag อยู่ใน `IssueListQuery` + `parseIssueListQuery` + `buildFindAllQuery` → `BoardIssueQuery` → `fetchBoardIssues()` / `fetchIssueGroupCounts()` → **บอร์ด/ตาราง/โฟลเดอร์และเลขนับเหมือนกันทุกที่**
+- **ไม่ส่ง count ต่อ option** (component `FilterPanel` โชว์เฉพาะที่มีค่า) · i18n `Boards.filter.sectionWork`/`onlyUndone`/`onlyStale`/`onlyMaDepleted`/`onlyExpiring` ครบทั้ง `th.json`/`en.json`
+- เทสต์: `issues.service.spec.ts` → `findAll — the board's "สถานะงาน" filters` (6 กรณี)
+- **ลำดับการ์ดไม่เปลี่ยน**: ค่าเริ่มต้น `desc` = งานใหม่ขึ้นบนสุดของ "รอรับเรื่อง" (ตอบรับลูกค้าเร็ว) งานค้างมีป้าย/กรอบอยู่แล้ว และปุ่ม ↑↓ ของ toolbar ยังสลับเป็น "ค้างนานสุดอยู่บนสุด" ได้ · แผนดันการ์ดค้างขึ้นบนสุดถูก**ยกเลิก**
+
+---
+
 ## 8. SQL ที่ต้องแก้ (ให้คุณลองแก้เอง)
 
 ```sql

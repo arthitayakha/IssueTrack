@@ -7,6 +7,9 @@ import { StaleCardsService } from "../modules/rules/stale-cards.service";
  *     card whose `stale_notified_at` is NULL (just moved in) or older than
  *     today, then stamps it right after the bell;
  *   - a rule pointed at the done column is skipped entirely;
+ *   - the bell prints each card's REAL age from `status_changed_at` (matching
+ *     the board chip), not the rule's threshold; an unreadable stamp falls
+ *     back to that threshold;
  *   - never rings for a trashed card or a card that is not past the days;
  *   - no active rule (or an unreadable rules table) = the sweep does
  *     nothing at all (fail open, same contract as the app-expiry sweep);
@@ -79,7 +82,7 @@ describe("StaleCardsService.sweep — the daily stale bell", () => {
     expect(notifications.notifyStaleCard).not.toHaveBeenCalled();
   });
 
-  it("notifies with the status + day count and stamps the card", async () => {
+  it("notifies with the status + the card's REAL age, and stamps the card", async () => {
     const { service, issues, notifications, rulesEngine } = makeSweep();
     rulesEngine.staleRules.mockResolvedValue([{ statusId: 3, days: 7 }]);
     issues.find.mockResolvedValue([
@@ -91,7 +94,8 @@ describe("StaleCardsService.sweep — the daily stale bell", () => {
     expect(notifications.notifyStaleCard).toHaveBeenCalledWith({
       issue: expect.objectContaining({ id: 42 }),
       statusName: "Review",
-      days: 7,
+      // 10 days old in the database — NOT the rule's 7-day threshold
+      days: 10,
     });
     // the stamp lands after the bell — a lost stamp only means a rare
     // second ring, a lost bell would be silent forever
@@ -113,6 +117,53 @@ describe("StaleCardsService.sweep — the daily stale bell", () => {
     expect(issues.update).toHaveBeenCalledTimes(2);
     expect(issues.update).toHaveBeenNthCalledWith(1, 1, { staleNotifiedAt: expect.any(Date) });
     expect(issues.update).toHaveBeenNthCalledWith(2, 2, { staleNotifiedAt: expect.any(Date) });
+  });
+
+  it("each card shows its own age, not one shared rule number", async () => {
+    const { service, issues, notifications, rulesEngine } = makeSweep();
+    rulesEngine.staleRules.mockResolvedValue([{ statusId: 3, days: 7 }]);
+    issues.find.mockResolvedValue([
+      {
+        id: 1,
+        title: "a",
+        status: { name: "Review" },
+        statusChangedAt: new Date(Date.now() - 14 * 86_400_000),
+      },
+      {
+        id: 2,
+        title: "b",
+        status: { name: "Review" },
+        statusChangedAt: new Date(Date.now() - 23 * 86_400_000),
+      },
+    ]);
+
+    await service.sweep();
+
+    expect(notifications.notifyStaleCard).toHaveBeenCalledTimes(2);
+    expect(notifications.notifyStaleCard).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ days: 14 }),
+    );
+    expect(notifications.notifyStaleCard).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ days: 23 }),
+    );
+  });
+
+  it("falls back to the rule's days when a card's stamp is unreadable", async () => {
+    const { service, issues, notifications, rulesEngine } = makeSweep();
+    rulesEngine.staleRules.mockResolvedValue([{ statusId: 3, days: 7 }]);
+    issues.find.mockResolvedValue([
+      { id: 1, title: "a", status: { name: "Review" }, statusChangedAt: "not-a-date" },
+      { id: 2, title: "b", status: { name: "Review" }, statusChangedAt: null },
+    ]);
+
+    await service.sweep();
+
+    expect(notifications.notifyStaleCard).toHaveBeenCalledTimes(2);
+    for (const call of notifications.notifyStaleCard.mock.calls) {
+      expect(call[0].days).toBe(7);
+    }
   });
 
   it("one round per rule — several rules each get their own query", async () => {

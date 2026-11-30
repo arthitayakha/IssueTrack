@@ -1,18 +1,36 @@
+import { darken, getLuminance } from "@mui/material/styles";
 import type { Theme } from "@mui/material/styles";
 
 /**
  * One mapping from a label's stored colour name to the colour actually drawn.
  * Shared by the Kanban/table/folder chips, the card detail popup, its label
  * picker and the master-data swatch so the same label looks the SAME colour
- * everywhere. `label.color` is a theme key ("red", "pink" …); unknown values
- * fall back to the raw string, then to a neutral disabled grey.
+ * everywhere. New rows store a raw hex ("#f44336"); the name lookup is kept
+ * only for legacy rows that still hold a palette key ("red", "pink" …). An
+ * unknown value falls back to the raw string, then to a neutral disabled grey.
  */
 export function labelColorValue(color: string | null | undefined, theme: Theme): string {
   const map = theme.custom.labelColors as Record<string, string>;
   return map[color ?? "default"] ?? color ?? theme.palette.grey[400];
 }
 
-/** Legible text colour to overlay on a solid `labelColorValue()` chip. */
+/**
+ * Text colour for a solid `labelColorValue()` chip, Trello-style: LIGHT fills
+ * (green/yellow/orange/gray) get dark text of that SAME hue, while DARK or
+ * saturated fills (red/blue/purple/pink) get white text — see the reference:
+ * green "frontend" with dark letters, red "ma หมดอายุ" with white letters.
+ *
+ * The decision is made from the label's own colour via its luminance, so no
+ * label name or hex is hardcoded and every surface (card, popup, picker)
+ * agrees. Threshold 0.3 keeps theme green (~0.35) on the dark-text side and
+ * theme red (~0.24) on the white-text side.
+ */
+export function labelChipInk(color: string | null | undefined, theme: Theme): string {
+  const solid = labelColorValue(color, theme);
+  return getLuminance(solid) >= 0.3 ? darken(solid, 0.5) : theme.palette.common.white;
+}
+
+/** Legible contrast colour for a solid label colour (kept for other uses). */
 export function labelContrast(color: string | null | undefined, theme: Theme): string {
   return theme.palette.getContrastText(labelColorValue(color, theme));
 }

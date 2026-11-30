@@ -147,6 +147,17 @@ export interface FindAllFilters {
   taskTypes?: string[];
   noTaskType?: boolean;
   notDone?: boolean;
+  /**
+   * Board filter panel — "สถานะงาน". Each flag mirrors the EXACT predicate
+   * that draws that signal on a card, so a filtered list never disagrees with
+   * the badges on screen. All four are AND-combined by the panel.
+   */
+  /** Amber "ค้าง N วัน" badge — active `issue.notify_stale` rules + the sitting clock. */
+  stale?: boolean;
+  /** The "MA หมดอายุ" chip — depleted pair latch AND an active label rule. */
+  maDepleted?: boolean;
+  /** Red 1–7-day contract border — the pair's latest period, excluding done cards. */
+  expiring?: boolean;
   createdFrom?: string;
   createdTo?: string;
   completedFrom?: string;
@@ -391,6 +402,90 @@ private async buildFindAllQuery(
     if (filters.notDone) {
       qb.andWhere("(issue.status_id <> :doneStatusId OR issue.status_id IS NULL)", {
         doneStatusId: DONE_STATUS_ID,
+      });
+    }
+
+    /**
+     * "สถานะงาน" filters — the board panel's four checkboxes. They are applied
+     * here (not in the browser) because columns page 20 cards at a time and
+     * `/issues/counts` reuses this very builder: a client-only filter would
+     * reshuffle on "load more" and leave the header counts wrong.
+     */
+    if (filters.stale) {
+      const rules = await this.rulesEngine.staleRules();
+      // No active rule means nothing can be stale. A positive filter must not
+      // silently fall back to "everything" the way the hide policy does.
+      if (rules.length === 0) {
+        qb.andWhere("1 = 0");
+      } else {
+        const params: Record<string, unknown> = {};
+        const clauses = rules.map((rule, i) => {
+          params[`staleStatus${i}`] = rule.statusId;
+          params[`staleCutoff${i}`] = new Date(Date.now() - rule.days * 86_400_000);
+          return (
+            `(issue.status_id = :staleStatus${i} ` +
+            `AND issue.status_changed_at IS NOT NULL ` +
+            `AND issue.status_changed_at <= :staleCutoff${i})`
+          );
+        });
+        qb.andWhere(`(${clauses.join(" OR ")})`, params);
+      }
+    }
+
+    if (filters.maDepleted || filters.expiring) {
+      /**
+       * Both flags live on the app×reporter-company pair and are computed by
+       * AppsService AFTER paging (that is what feeds the card badges). To keep
+       * one source of truth, resolve the candidate rows with every other filter
+       * already applied, ask AppsService for the pair states, then narrow the
+       * query to the matching ids. One extra lean query per filtered list —
+       * no duplicated expiry/depletion logic in SQL.
+       */
+      const candidates = await qb
+        .clone()
+        .select("issue.id", "id")
+        .addSelect("issue.app_id", "appId")
+        .addSelect("issue.status_id", "statusId")
+        .addSelect("customer.company_id", "companyId")
+        .leftJoin("issue.customer", "customer")
+        .getRawMany<{
+          id: number;
+          appId: number | null;
+          statusId: number | null;
+          companyId: number | null;
+        }>();
+      const pairs = candidates.map((row) => ({
+        appId: row.appId,
+        companyId: row.companyId,
+      }));
+      const [depleted, depletedLabel, daysLeft] = await Promise.all([
+        filters.maDepleted
+          ? this.apps.maDepletedPairs(pairs).catch(() => new Set<string>())
+          : Promise.resolve(new Set<string>()),
+        filters.maDepleted
+          ? this.rulesEngine.maDepletedLabel().catch(() => null)
+          : Promise.resolve(null),
+        filters.expiring
+          ? this.apps.daysLeftForPairs(pairs).catch(() => new Map<string, number>())
+          : Promise.resolve(new Map<string, number>()),
+      ]);
+      const matchingIds = candidates
+        .filter((row) => {
+          const key = `${row.appId}:${row.companyId}`;
+          if (filters.maDepleted && (!depletedLabel || !depleted.has(key))) return false;
+          if (
+            filters.expiring &&
+            (row.statusId === DONE_STATUS_ID ||
+              ![1, 2, 3, 4, 5, 6, 7].includes(daysLeft.get(key) ?? 0))
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((row) => Number(row.id));
+      // `IN ()` is invalid SQL — an empty match set must match no rows at all.
+      qb.andWhere("issue.id IN (:...matchingIds)", {
+        matchingIds: matchingIds.length > 0 ? matchingIds : [-1],
       });
     }
 
