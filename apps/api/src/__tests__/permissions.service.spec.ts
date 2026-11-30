@@ -1,5 +1,5 @@
 import { PermissionsService } from "../modules/permissions/permissions.service";
-import { ALL_PERMISSIONS } from "@kanban/shared";
+import { ADMIN_PERMISSIONS } from "@kanban/shared";
 
 /**
  * Positions are now the single source of truth: a member's permissions come
@@ -144,14 +144,15 @@ describe("PermissionsService — position is authoritative", () => {
       expect(perms).toEqual(["board.view"]);
     });
 
-    it("still gives admin every permission when they have no position", async () => {
+    it("gives admin every permission except the explicit denials when they have no position", async () => {
       const { service } = makeService({
         positionPerms: [{ positionId: FRONTEND, permission: "board.view" }],
       });
 
       const perms = await service.getUserPermissions(1, null);
 
-      expect(perms).toEqual([...ALL_PERMISSIONS]);
+      expect(perms).toEqual([...ADMIN_PERMISSIONS]);
+      expect(perms).not.toContain("issue.create");
     });
 
     it("gives a customer with a position only that position's rows", async () => {
@@ -217,10 +218,11 @@ describe("PermissionsService — position is authoritative", () => {
       );
     });
 
-    it("always allows admin without a position", async () => {
+    it("allows admin without a position everything except the explicit denials", async () => {
       const { service } = makeService({});
 
       await expect(service.hasPermission(1, "anything.at.all", null)).resolves.toBe(true);
+      await expect(service.hasPermission(1, "issue.create", null)).resolves.toBe(false);
     });
 
     it("binds an admin with a position to that position's rows", async () => {

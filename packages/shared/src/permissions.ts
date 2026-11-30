@@ -167,8 +167,22 @@ export const ALL_PERMISSIONS: readonly Permission[] = [
   "log.export",
 ];
 
+/**
+ * Admins get every permission EXCEPT these. `issue.create` is deliberately
+ * withheld — "แจ้งปัญหา" is the customer/programmer job; the admin seat triages
+ * and assigns on the board instead. The sidebar item AND `/issues/new` both key
+ * off that one code, and the API guard honours it too. An explicit deny-list
+ * keeps every admin path (frontend fallback, `/permissions/my`, `hasPermission`
+ * and the role defaults backfilled on boot) in sync.
+ */
+export const ADMIN_DENIED_PERMISSIONS: readonly Permission[] = ["issue.create"];
+
+export const ADMIN_PERMISSIONS: readonly Permission[] = ALL_PERMISSIONS.filter(
+  (p) => !ADMIN_DENIED_PERMISSIONS.includes(p),
+);
+
 export const ROLE_PERMISSIONS: Record<RoleName, readonly Permission[]> = {
-  admin: ALL_PERMISSIONS,
+  admin: ADMIN_PERMISSIONS,
   programmer: [
     "dashboard.own.view",
     "dashboard.overview.view",
@@ -272,7 +286,7 @@ export const ROLE_TEMPLATES: Record<string, readonly Permission[]> = {
     "report.view",
     "report.export",
   ],
-  admin: ALL_PERMISSIONS,
+  admin: ADMIN_PERMISSIONS,
 };
 
 export const ROLE_LABELS: Record<string, string> = {
@@ -440,6 +454,6 @@ export function permissionsForRole(role: string): readonly Permission[] {
 }
 
 export function roleHasPermission(role: string, permission: Permission): boolean {
-  if (role === "admin") return true;
+  if (role === "admin") return ADMIN_PERMISSIONS.includes(permission);
   return permissionsForRole(role).includes(permission);
 }

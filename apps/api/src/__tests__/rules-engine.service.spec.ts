@@ -671,9 +671,23 @@ describe("RulesEngineService.taskTypeGateStatuses — the type-before-move gate"
 });
 
 describe("RulesEngineService.customerDeleteStatuses — the permanent-delete switch", () => {
+  /** The lookup now makes two queries — reply to each with its own action key. */
+  function mockRulesFor(rules: Stub, list: Array<Record<string, unknown>>) {
+    rules.find.mockImplementation(
+      (opts: { where?: { actionKey?: string; triggerKey?: string } }) =>
+        Promise.resolve(
+          list.filter(
+            (r) =>
+              r.actionKey === opts?.where?.actionKey &&
+              (opts?.where?.triggerKey == null || r.triggerKey === opts.where.triggerKey),
+          ),
+        ),
+    );
+  }
+
   it("reads the status from step ①'s condition, not from an old action param", async () => {
     const { engine, rules } = makeEngine();
-    rules.find.mockResolvedValue([
+    mockRulesFor(rules, [
       rule({
         actionKey: "issue.customer_delete_status",
         conditions: [{ field: "to_status", operator: "=", value: "1" }],
@@ -700,7 +714,7 @@ describe("RulesEngineService.customerDeleteStatuses — the permanent-delete swi
 
   it("skips a garbage/missing status in the condition instead of allowing any card", async () => {
     const { engine, rules } = makeEngine();
-    rules.find.mockResolvedValue([
+    mockRulesFor(rules, [
       rule({
         actionKey: "issue.customer_delete_status",
         conditions: [{ field: "to_status", operator: "=", value: "abc" }],
@@ -711,9 +725,96 @@ describe("RulesEngineService.customerDeleteStatuses — the permanent-delete swi
     expect(await engine.customerDeleteStatuses()).toEqual([]);
   });
 
+  it("falls back to the new-card landing rule's targetStatus", async () => {
+    const { engine, rules, statuses } = makeEngine();
+    mockRulesFor(rules, [
+      rule({
+        id: 166,
+        triggerKey: "issue.created",
+        actionKey: "issue.move_status",
+        templateKey: "created_any",
+        actionConfig: { targetStatus: "1" },
+      }),
+    ]);
+    statuses.findOne.mockImplementation(({ where }: { where: { id: number } }) =>
+      Promise.resolve(where.id === 1 ? { id: 1, name: "รอรับเรื่อง" } : null),
+    );
+
+    expect(await engine.customerDeleteStatuses()).toEqual([1]);
+    expect(rules.find).toHaveBeenCalledWith({
+      where: { actionKey: "issue.move_status", triggerKey: "issue.created", isActive: true },
+    });
+  });
+
+  it("drops a landing status that was deleted (and a garbage target)", async () => {
+    const { engine, rules, statuses } = makeEngine();
+    // every findOne returns null — the target no longer exists in issue_statuses
+    mockRulesFor(rules, [
+      rule({
+        id: 166,
+        triggerKey: "issue.created",
+        actionKey: "issue.move_status",
+        actionConfig: { targetStatus: "1" },
+      }),
+      rule({
+        id: 167,
+        triggerKey: "issue.created",
+        actionKey: "issue.move_status",
+        actionConfig: { targetStatus: "abc" },
+      }),
+    ]);
+
+    expect(await engine.customerDeleteStatuses()).toEqual([]);
+    expect(statuses.findOne).toHaveBeenCalledTimes(1);
+    expect(statuses.findOne).toHaveBeenCalledWith({ where: { id: 1 } });
+  });
+
+  it("ignores a move-status rule that is not the new-card landing rule", async () => {
+    const { engine, rules, statuses } = makeEngine();
+    mockRulesFor(rules, [
+      rule({
+        triggerKey: "issue.moved",
+        actionKey: "issue.move_status",
+        actionConfig: { targetStatus: "4" },
+      }),
+    ]);
+
+    expect(await engine.customerDeleteStatuses()).toEqual([]);
+    expect(statuses.findOne).not.toHaveBeenCalled();
+  });
+
+  it("keeps the explicit delete rule as the override", async () => {
+    const { engine, rules } = makeEngine();
+    mockRulesFor(rules, [
+      rule({
+        actionKey: "issue.customer_delete_status",
+        conditions: [{ field: "to_status", operator: "=", value: "2" }],
+      }),
+      rule({
+        id: 166,
+        triggerKey: "issue.created",
+        actionKey: "issue.move_status",
+        actionConfig: { targetStatus: "1" },
+      }),
+    ]);
+
+    expect(await engine.customerDeleteStatuses()).toEqual([2]);
+  });
+
   it("fails open (empty list → entry-column fallback) when the lookup breaks", async () => {
     const { engine, rules } = makeEngine();
     rules.find.mockRejectedValue(new Error("connection lost"));
+
+    expect(await engine.customerDeleteStatuses()).toEqual([]);
+  });
+
+  it("fails open when only the landing-rule lookup breaks", async () => {
+    const { engine, rules } = makeEngine();
+    rules.find.mockImplementation((opts: { where: { actionKey: string } }) =>
+      opts.where.actionKey === "issue.customer_delete_status"
+        ? Promise.resolve([])
+        : Promise.reject(new Error("connection lost")),
+    );
 
     expect(await engine.customerDeleteStatuses()).toEqual([]);
   });

@@ -53,6 +53,7 @@ import {
   ClickAwayListener,
   ToggleButton,
   ToggleButtonGroup,
+  GlobalStyles,
 } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
@@ -123,8 +124,8 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "@/i18n/navigation";
 import { usePermissions } from "@/lib/permissions";
 import { useAuthStore } from "@/lib/auth-store";
-import { isApiError, errorMessage, apiFetchResponse } from "@/lib/api";
-import { DONE_STATUS_ID, normalizeDigits, type IssueTaskType } from "@kanban/shared";
+import { isApiError, errorMessage } from "@/lib/api";
+import { DONE_STATUS_ID, normalizeDigits, type IssueTaskType, type Permission } from "@kanban/shared";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
 import RequirePermission from "@/components/require-permission";
 import ConfirmDialog from "@/components/confirm-dialog";
@@ -176,7 +177,6 @@ import {
   fetchOpenTimers,
   getOpenTimer,
   setActualFixDuration,
-  getToken,
 } from "@/lib/board-api";
 import { fetchLabels, createLabel, updateLabel, type Label } from "@/lib/labels-api";
 import { fetchCompanies, type Company } from "@/lib/apps-api";
@@ -194,6 +194,16 @@ function getErrorMessage(e: unknown, fallback: string): string | null {
   // `errorMessage` never leaks the browser's raw `Failed to fetch` — after
   // apiFetch's silent retries are exhausted the caller's own fallback is used
   return errorMessage(e, fallback);
+}
+
+/**
+ * "ประวัติ" เป็นของฝ่ายปฏิบัติการเท่านั้น — ลูกค้ามี `issue.detail.view`
+ * (จำเป็นต่อการเปิดรายละเอียดงาน) และ `issue.delete` (ใช้ยกเลิกงาน) แต่ต้องไม่
+ * เห็นแท็บ/เมนูประวัติ · ใช้ helper เดียวกันทั้งใน popup และในเมนู "…" ของตาราง
+ * เพื่อให้สองจุดไม่เพี้ยนจากกัน (`issue.delete` ถูกตัดออกโดยเจตตา)
+ */
+function canViewIssueHistory(can: (permission: Permission) => boolean): boolean {
+  return can("issue.detail.view") && (can("issue.all.update") || can("issue.assign"));
 }
 
 /**
@@ -690,6 +700,15 @@ function expiringDaysFor(issue: BoardIssue): number | null {
   return typeof left === "number" && left >= 1 && left <= 7 ? left : null;
 }
 
+/**
+ * การ์ดที่อยู่ใน เสร็จสิ้น ไม่โชว์ป้าย MA หมดอายุ (ทั้งแถบสี/ข้อความและขอบ)
+ * — ย้ายกลับออกจากคอลัมน์นี้ป้ายจะกลับมาทันทีโดยไม่ต้องแก้ข้อมูลใน DB
+ */
+function visibleMaLabel(issue: BoardIssue) {
+  if (issue.statusId === DONE_STATUS_ID) return null;
+  return issue.maDepletedLabel ?? null;
+}
+
 /** Search tokens for the amber "ค้าง N วัน" badge the card actually renders. */
 function staleSearchTokens(
   issue: BoardIssue,
@@ -832,7 +851,9 @@ const TrelloCardContent = memo(function TrelloCardContent({
   const theme = useTheme();
   // ลำดับชนะในแถวป้ายเดียว: ป้าย MA หมด (จาก label ที่กฎเลือก) > สัญญาใกล้หมด
   // (1–7 วัน, งานยังไม่เสร็จ) > งานค้าง — ทุกตัวอยู่แถวเดียวกันเสมอ
-  const maLabel = issue.maDepletedLabel ?? null;
+  const maLabel = visibleMaLabel(issue);
+  // Trello-style: กดแถบสีเพื่อกางแสดงชื่อป้าย (แล้วกดอีกรอบเพื่อยุบ)
+  const [labelsExpanded, setLabelsExpanded] = useState(false);
   const expiringDays = expiringDaysFor(issue);
   const noticeDays = expiringDays ?? staleDays;
   const noticeKey = expiringDays != null ? "expiringBadge" : "staleBadge";
@@ -850,12 +871,14 @@ const TrelloCardContent = memo(function TrelloCardContent({
   const totalSeconds = totalTimeSeconds(issue, runningSince, nowMs);
   // bottom bar: lock + tracked time — hidden when the card has neither
   const timeVisible = showTime && (isRunning || totalSeconds > 0);
-  // Trello-style label strips on top of the card (they replaced the chips).
-  // Only the first 4 render; a 5th+ becomes ONE "+N" stub so the card still
-  // says there is more (hover lists every hidden name) instead of dropping
-  // them silently. The detail popup shows all labels uncapped.
-  // ป้าย MA หมดโชว์เป็น chip มีชื่ออยู่แล้ว — กันไม่ให้แถบสีซ้ำอีกอันจาก issue.labels
-  const allLabels = (issue.labels ?? []).filter((lbl) => lbl.id !== maLabel?.id);
+  // Trello-style label strips on top of the card: every label — including
+  // "MA หมดอายุ" — is a colour bar; clicking the strip expands ALL names.
+  // Collapsed shows at most 4 bars + one "+N" stub (hover lists the rest).
+  const allLabels = [
+    // ตัดด้วย id ดิบเสมอ — ป้ายที่ถูกติดจริงจะได้หายไปด้วยบนการ์ดเสร็จ
+    ...(issue.labels ?? []).filter((lbl) => lbl.id !== issue.maDepletedLabel?.id),
+    ...(maLabel ? [maLabel] : []),
+  ];
   const labelBars = allLabels.slice(0, 4);
   const hiddenLabels = allLabels.slice(4);
 
@@ -864,61 +887,93 @@ const TrelloCardContent = memo(function TrelloCardContent({
       {/* แถวป้าย: แถบสีล้วน + chip/ข้อความชิดขวา — MA หมด (ชื่อ+sีจาก label
           ใน master-data) ชนะ · สัญญาใกล้หมด = แดง "เหลือ N วัน" · งานค้าง = ส้ม
           · ปุ่ม "..." อยู่บนสุด มุมขวาของการ์ด (โชว์ตอน hover) */}
-      {(labelBars.length > 0 || maLabel || noticeDays != null || actions) && (
+      {(labelBars.length > 0 || noticeDays != null || actions) && (
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, mb: 0.75, minWidth: 0 }}>
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, minWidth: 0 }}>
-            {labelBars.map((lbl) => (
-              <Tooltip key={lbl.id} title={lbl.name}>
-                <Box
-                  sx={{
-                    width: 28,
-                    height: 8,
-                    flexShrink: 0,
-                    borderRadius: "4px",
-                    bgcolor: labelColorValue(lbl.color, theme),
-                  }}
-                />
-              </Tooltip>
-            ))}
-            {hiddenLabels.length > 0 && (
-              <Tooltip title={hiddenLabels.map((l) => l.name).join(", ")}>
-                <Box
-                  sx={{ width: 28, height: 8, flexShrink: 0, borderRadius: "4px", bgcolor: "text.disabled" }}
-                />
-              </Tooltip>
-            )}
-          </Box>
+          {labelBars.length > 0 && (
+            <Box
+              role="button"
+              tabIndex={0}
+              aria-label={t("detail.labels")}
+              onClick={(e) => {
+                e.stopPropagation();
+                setLabelsExpanded((v) => !v);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setLabelsExpanded((v) => !v);
+                }
+              }}
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: 0.5,
+                minWidth: 0,
+                flexWrap: "wrap",
+                cursor: "pointer",
+              }}
+            >
+              {labelsExpanded ? (
+                allLabels.map((lbl) => (
+                  <Box
+                    key={lbl.id}
+                    sx={{
+                      flexShrink: 0,
+                      bgcolor: labelColorValue(lbl.color, theme),
+                      color: labelChipInk(lbl.color, theme),
+                      px: 0.6,
+                      py: 0.15,
+                      borderRadius: "4px",
+                      fontSize: "0.68rem",
+                      fontWeight: 600,
+                      lineHeight: 1.2,
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {lbl.name}
+                  </Box>
+                ))
+              ) : (
+                <>
+                  {labelBars.map((lbl) => (
+                    <Tooltip key={lbl.id} title={lbl.name}>
+                      <Box
+                        sx={{
+                          width: 28,
+                          height: 8,
+                          flexShrink: 0,
+                          borderRadius: "4px",
+                          bgcolor: labelColorValue(lbl.color, theme),
+                        }}
+                      />
+                    </Tooltip>
+                  ))}
+                  {hiddenLabels.length > 0 && (
+                    <Tooltip title={hiddenLabels.map((l) => l.name).join(", ")}>
+                      <Box
+                        sx={{ width: 28, height: 8, flexShrink: 0, borderRadius: "4px", bgcolor: "text.disabled" }}
+                      />
+                    </Tooltip>
+                  )}
+                </>
+              )}
+            </Box>
+          )}
           <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, ml: "auto", flexShrink: 0 }}>
-            {maLabel ? (
-              <Box
+            {/* ป้าย MA อยู่ในแถบสีแล้ว — ข้อความเตือนยังแพ้ป้ายเหมือนเดิม */}
+            {!maLabel && noticeDays != null && (
+              <Typography
                 sx={{
                   flexShrink: 0,
-                  bgcolor: labelColorValue(maLabel.color, theme),
-                  color: labelChipInk(maLabel.color, theme),
-                  px: 0.7,
-                  py: 0.2,
-                  borderRadius: "4px",
-                  fontSize: "0.72rem",
-                  fontWeight: 500,
-                  lineHeight: 1.2,
+                  color: expiringDays != null ? "error.main" : "warning.main",
+                  fontSize: "0.7rem",
+                  fontWeight: 700,
+                  lineHeight: 1,
                 }}
               >
-                {maLabel.name}
-              </Box>
-            ) : (
-              noticeDays != null && (
-                <Typography
-                  sx={{
-                    flexShrink: 0,
-                    color: expiringDays != null ? "error.main" : "warning.main",
-                    fontSize: "0.7rem",
-                    fontWeight: 700,
-                    lineHeight: 1,
-                  }}
-                >
-                  {t(noticeKey, { days: noticeDays })}
-                </Typography>
-              )
+                {t(noticeKey, { days: noticeDays })}
+              </Typography>
             )}
             {actions}
           </Box>
@@ -938,22 +993,22 @@ const TrelloCardContent = memo(function TrelloCardContent({
           {issue.title}
         </Typography>
       </Box>
-      {issue.priorityName && (
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-          <Box
-            sx={{
-              ...priorityChipSx(priorityColor, theme),
-              fontSize: "0.68rem",
-            }}
-          >
-            {priorityLabel(t, issue.priorityName)}
-          </Box>
-        </Box>
-      )}
-      {/* footer — กลับไปใช้โครงแบบเดิม: วันที่ + คอมเมนต์/ไฟล์แนบ + avatar
-          อยู่แถวเดียวกัน (ไม่ให้ไอคอนตกแถว) ส่วนล็อก/เวลาอยู่แถวล่างหลังเส้นประ */}
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mt: 0.75, gap: 0.5 }}>
+      {/* footer — ความสำคัญ (ถ้ามี) มาก่อน แล้วตามด้วยวันที่ ชิดซ้ายด้วยกัน
+          (ตัดแถว priority ออกต่างหากเพื่อให้การ์ดสั้นลง) · คอมเมนต์/ไฟล์แนบ
+          + avatar ชิดขวา · ไม่มี chip = วันที่ชิดซ้ายแบบเดิมเป๊ะ */}
+      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mt: 0.5, gap: 0.5 }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.35, minWidth: 0 }}>
+          {issue.priorityName && (
+            <Box
+              sx={{
+                ...priorityChipSx(priorityColor, theme),
+                fontSize: "0.68rem",
+                flexShrink: 0,
+              }}
+            >
+              {priorityLabel(t, issue.priorityName)}
+            </Box>
+          )}
           <CalendarTodayIcon sx={{ fontSize: 13, color: "text.secondary" }} />
           <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.68rem", whiteSpace: "nowrap" }}>
             {formatDate(issue.createdAt)}
@@ -1131,6 +1186,7 @@ const TrelloCard = memo(function TrelloCard({
       ) : undefined,
     [canEdit, canDelete, canUnlockIssue, issue.isLocked, hovered],
   );
+  const maLabel = visibleMaLabel(issue);
 
   return (
     <Paper
@@ -1160,8 +1216,8 @@ const TrelloCard = memo(function TrelloCard({
         // สามระดับ: ป้าย MA หมด (สีจาก label) > สัญญาใกล้หมด = แถบแดง
         // > งานค้าง = แถบส้ม · ใส่สีโปร่งใสตอนปกติเพื่อไม่ให้ขนาดการ์ดกระโดด
         borderLeft: "3px solid",
-        borderLeftColor: issue.maDepletedLabel
-          ? labelColorValue(issue.maDepletedLabel.color, theme)
+        borderLeftColor: maLabel
+          ? labelColorValue(maLabel.color, theme)
           : expiringDays != null
             ? "error.main"
             : staleDays != null
@@ -2026,9 +2082,7 @@ function IssueDetailDialog({
   const canDeleteAnyComment = can("comment.all.delete");
   // "ประวัติ" เป็นสิทธิ์ของฝ่ายปฏิบัติการเท่านั้น — ลูกค้ามี `issue.detail.view`
   // (จำเป็นต่อการเปิดรายละเอียดงาน) แต่ต้องไม่เห็นแท็บ/เมนูประวัติ
-  const canViewHistory =
-    can("issue.detail.view") &&
-    (can("issue.all.update") || can("issue.delete") || can("issue.assign"));
+  const canViewHistory = canViewIssueHistory(can);
   /** ไม่มีแท็บประวัติ → บังคับโชว์ความคิดเห็นแม้ caller ส่ง initialTab="history" มา */
   const effectiveTab = canViewHistory ? tab : "comments";
   const canEditIssue = !readOnly && can("issue.all.update");
@@ -2744,7 +2798,7 @@ function IssueDetailDialog({
                 >
                   <Typography
                     variant="body2"
-                    sx={{ fontWeight: 600, color: draftTaskType ? "text.primary" : "text.secondary" }}
+                    sx={{ color: draftTaskType ? "text.primary" : "text.secondary" }}
                   >
                     {draftTaskType ? t(`taskType.${draftTaskType}`) : t("detail.taskTypeUnset")}
                   </Typography>
@@ -3868,6 +3922,33 @@ function getInitials(name: string): string {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
+}
+
+/**
+ * ชื่อคนในตาราง — avatar วงกลมสี primary + ตัวอักษรตัวแรก แบบเดียวกับ
+ * ผู้แจ้ง/ผู้รับผิดชอบใน popup รายละเอียดการ์ด (ไม่มีชื่อ = สีเทา + PersonIcon)
+ */
+function PersonCell({ name, emptyLabel }: { name: string | null; emptyLabel: string }) {
+  return (
+    <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+      <Avatar
+        sx={{
+          width: 24,
+          height: 24,
+          fontSize: "0.75rem",
+          fontWeight: 700,
+          flexShrink: 0,
+          bgcolor: name ? "primary.main" : "grey.300",
+          color: name ? "primary.contrastText" : "grey.600",
+        }}
+      >
+        {name ? name.charAt(0).toUpperCase() : <PersonIcon sx={{ fontSize: 14 }} />}
+      </Avatar>
+      <Typography variant="body2" noWrap sx={{ color: name ? "text.primary" : "text.secondary" }}>
+        {name ?? emptyLabel}
+      </Typography>
+    </Box>
+  );
 }
 
 function BoardFilterPanel({
@@ -5082,6 +5163,7 @@ function TableView({
   refreshVersion,
   canManage,
   canEdit,
+  canViewHistory,
   isCustomer,
   customerDeleteStatusIds,
   canSeeReporter,
@@ -5102,8 +5184,10 @@ function TableView({
   /** Bumped by every mutation — reloads the current page with fresh totals. */
   refreshVersion: number;
   canManage: boolean;
-  /** `issue.all.update` — gates the delete row (same as the board card's). */
+  /** `issue.all.update` — gates the edit row (same as the board card's). */
   canEdit: boolean;
+  /** Staff-only — hides both the ประวัติ row here and the popup's history tab. */
+  canViewHistory: boolean;
   isCustomer: boolean;
   /** Statuses where a customer may permanently delete (rule or entry-column fallback). */
   customerDeleteStatusIds: number[];
@@ -5320,9 +5404,13 @@ function TableView({
                       }}
                     />
                   </DataTableCell>
-                  <DataTableCell>{issue.programmerName ?? t("detail.unassigned")}</DataTableCell>
+                  <DataTableCell>
+                    <PersonCell name={issue.programmerName} emptyLabel={t("detail.unassigned")} />
+                  </DataTableCell>
                   {canSeeReporter && (
-                    <DataTableCell sx={{ display: { xs: "none", xl: "table-cell" } }}>{issue.customerName ?? "—"}</DataTableCell>
+                    <DataTableCell sx={{ display: { xs: "none", xl: "table-cell" } }}>
+                      <PersonCell name={issue.customerName} emptyLabel="—" />
+                    </DataTableCell>
                   )}
                   <DataTableCell>
                     {new Date(issue.createdAt).toLocaleDateString("th-TH")}
@@ -5339,84 +5427,103 @@ function TableView({
                   )}
                   {canManage && (
                     <DataTableCell align="right" sx={{ width: "1%", whiteSpace: "nowrap" }}>
-                      <IconButton
-                        size="small"
-                        aria-label={t("actions")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActionAnchor({ el: e.currentTarget, issue });
-                        }}
-                      >
-                        <MoreHorizIcon fontSize="small" />
-                      </IconButton>
-                      <Menu
-                        anchorEl={actionAnchor?.el}
-                        open={Boolean(actionAnchor)}
-                        onClose={() => setActionAnchor(null)}
-                        // portal event bubble — เหมือนเมนู "…" ของการ์ดบอร์ด:
-                        // คลิกเมนูต้องไม่ฟองขึ้นไปเรียก `onClick` ของ `<DataTableRow>`
-                        // ที่ครอบไว้ (มันเปิด `detailIssue` กลับมาทับค่า `null`
-                        // ที่ "ยกเลิกงาน" / "ลบ" เพิ่งสั่ง → รายละเอียดค้างหลังกล่องยืนยัน)
-                        onClick={(e) => e.stopPropagation()}
-                        elevation={0}
-                        PaperProps={{
-                          sx: {
-                            border: "1px solid",
-                            borderColor: "divider",
-                            borderRadius: 1.5,
-                            overflow: "hidden",
-                          },
-                        }}
-                      >
-                        {canManage && (
-                          <MenuItem
-                            onClick={() => {
-                              const selected = actionAnchor?.issue;
+                      {isCustomer ? (
+                        // ไม่มีเมนู "…" ที่กดแล้วว่าง — โชว์ถังขยะเลยเฉพาะสถานะที่
+                        // กฎอนุญาต (rule 166 → customerDeleteStatusIds)
+                        customerDeleteStatusIds.includes(issue.statusId ?? -1) ? (
+                          <IconButton
+                            size="small"
+                            aria-label={t("delete")}
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setActionAnchor(null);
-                              if (selected) {
-                                setDetailIssue(selected);
-                                setDetailTab("comments");
-                              }
+                              setDetailIssue(null);
+                              setIssueToDelete(issue);
                             }}
                           >
-                            <ListItemIcon><EditIcon fontSize="small" /></ListItemIcon>
-                            <ListItemText>{t("edit")}</ListItemText>
-                          </MenuItem>
-                        )}
-                        {actionAnchor && (
-                          <MenuItem
-                            onClick={() => {
-                              const selected = actionAnchor?.issue;
-                              setActionAnchor(null);
-                              if (selected) {
-                                setDetailIssue(selected);
-                                setDetailTab("history");
-                              }
+                            <DeleteIcon fontSize="small" color="error" />
+                          </IconButton>
+                        ) : null
+                      ) : (
+                        <>
+                          <IconButton
+                            size="small"
+                            aria-label={t("actions")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActionAnchor({ el: e.currentTarget, issue });
                             }}
                           >
-                            <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
-                            <ListItemText>{t("history")}</ListItemText>
-                          </MenuItem>
-                        )}
-                        {/* "ลบ" — staff ส่งถังขยะ / ลูกค้าลบถาวรเฉพาะสถานะที่กฎอนุญาต */}
-                        {canManage &&
-                          (!isCustomer ||
-                            customerDeleteStatusIds.includes(actionAnchor?.issue.statusId ?? -1)) && (
-                          <MenuItem
-                            onClick={() => {
-                              const selected = actionAnchor?.issue;
-                              setActionAnchor(null);
-                              if (selected) {
-                                setDetailIssue(null);
-                                setIssueToDelete(selected);
-                              }
+                            <MoreHorizIcon fontSize="small" />
+                          </IconButton>
+                          <Menu
+                            anchorEl={actionAnchor?.el}
+                            open={Boolean(actionAnchor)}
+                            onClose={() => setActionAnchor(null)}
+                            // portal event bubble — เหมือนเมนู "…" ของการ์ดบอร์ด:
+                            // คลิกเมนูต้องไม่ฟองขึ้นไปเรียก `onClick` ของ `<DataTableRow>`
+                            // ที่ครอบไว้ (มันเปิด `detailIssue` กลับมาทับค่า `null`
+                            // ที่ "ยกเลิกงาน" / "ลบ" เพิ่งสั่ง → รายละเอียดค้างหลังกล่องยืนยัน)
+                            onClick={(e) => e.stopPropagation()}
+                            elevation={0}
+                            PaperProps={{
+                              sx: {
+                                border: "1px solid",
+                                borderColor: "divider",
+                                borderRadius: 1.5,
+                                overflow: "hidden",
+                              },
                             }}
                           >
-                            <ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon>
-                            <ListItemText sx={{ color: "error.main" }}>{t("delete")}</ListItemText>
-                          </MenuItem>
-                        )}
-                      </Menu>
+                            {/* แก้ไข = เปิด popup รายละเอียด (แท็บความคิดเห็น) — ผูกกับสิทธิ์
+                                แก้จริง ๆ เหมือนเมนู "…" ของการ์ดบอร์ด ไม่ใช่ canManage */}
+                            {canEdit && !actionAnchor?.issue.isLocked && (
+                              <MenuItem
+                                onClick={() => {
+                                  const selected = actionAnchor?.issue;
+                                  setActionAnchor(null);
+                                  if (selected) {
+                                    setDetailIssue(selected);
+                                    setDetailTab("comments");
+                                  }
+                                }}
+                              >
+                                <ListItemIcon><EditIcon fontSize="small" /></ListItemIcon>
+                                <ListItemText>{t("edit")}</ListItemText>
+                              </MenuItem>
+                            )}
+                            {canViewHistory && actionAnchor && (
+                              <MenuItem
+                                onClick={() => {
+                                  const selected = actionAnchor?.issue;
+                                  setActionAnchor(null);
+                                  if (selected) {
+                                    setDetailIssue(selected);
+                                    setDetailTab("history");
+                                  }
+                                }}
+                              >
+                                <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
+                                <ListItemText>{t("history")}</ListItemText>
+                              </MenuItem>
+                            )}
+                            {/* "ลบ" — staff ส่งถังขยะโดยตรง (ไม่ต้องผ่าน Customer rule) */}
+                            <MenuItem
+                              onClick={() => {
+                                const selected = actionAnchor?.issue;
+                                setActionAnchor(null);
+                                if (selected) {
+                                  setDetailIssue(null);
+                                  setIssueToDelete(selected);
+                                }
+                              }}
+                            >
+                              <ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon>
+                              <ListItemText sx={{ color: "error.main" }}>{t("delete")}</ListItemText>
+                            </MenuItem>
+                          </Menu>
+                        </>
+                      )}
                     </DataTableCell>
                   )}
                 </DataTableRow>
@@ -5494,131 +5601,7 @@ function TableView({
    over the same filtered `issues` the table view uses — no extra API calls.
    Status changes go through the same `moveIssue` the drag handler calls, so
    the step-only (400) and status-lock (409) guards apply unchanged. */
-const FOLDER_PAGE_SIZE = 12;
-
-/* ---------- folder card thumbnails (Drive-style preview) ----------
-   The attachment download endpoint needs the Bearer token, so a plain
-   <img src> at the API can never render — fetch the bytes and hand the card
-   an object URL instead. Cached per issue at module scope (survives drilling
-   in and out of folders) with one in-flight promise per id, so a page of
-   cards never double-fetches. The cache stores the attachment count it was
-   built from: uploading a new image bumps the count and the thumb refreshes.
-   A transient failure stays uncached so the next visit retries; "no image"
-   and 403 are cached as misses. Object URLs live for the session — they are
-   small thumbnails and revoking them would defeat the cache. */
-type ThumbEntry = { count: number; url: string | null };
-const thumbCache = new Map<number, ThumbEntry>();
-const thumbPending = new Map<number, Promise<string | null>>();
-
-function loadFolderThumb(issueId: number, attachmentCount: number): Promise<string | null> {
-  const cached = thumbCache.get(issueId);
-  if (cached && cached.count === attachmentCount) return Promise.resolve(cached.url);
-  const pending = thumbPending.get(issueId);
-  if (pending) return pending;
-
-  const task = (async (): Promise<string | null> => {
-    try {
-      const files = await fetchAttachments(issueId);
-      const image = files.find(
-        (f) =>
-          (f.fileType ?? "").trim().startsWith("image/") ||
-          /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(f.fileName ?? ""),
-      );
-      if (!image) {
-        thumbCache.set(issueId, { count: attachmentCount, url: null });
-        return null;
-      }
-      const token = getToken();
-      // ผ่าน `apiFetchResponse` → 401 (token หมดอายุ) เรียก logout handler
-      // เหมือนเส้นอื่น แต่ 403 ยังเป็น `ApiError` ให้เช็คเป็น miss ด้านล่าง
-      const res = await apiFetchResponse(
-        `/attachments/${image.id}/download`,
-        {},
-        token,
-      );
-      const url = URL.createObjectURL(await res.blob());
-      thumbCache.set(issueId, { count: attachmentCount, url });
-      return url;
-    } catch (e) {
-      // 403 = no permission — cache the miss; 401 (logout already fired) and a
-      // network hiccup stay uncached so the next mount retries
-      if (isApiError(e, 403)) thumbCache.set(issueId, { count: attachmentCount, url: null });
-      return null;
-    } finally {
-      thumbPending.delete(issueId);
-    }
-  })();
-
-  thumbPending.set(issueId, task);
-  return task;
-}
-
-function FolderThumb({
-  issue,
-  color,
-  enabled,
-}: {
-  issue: BoardIssue;
-  /** Resolved status colour — tints the loading spinner while the thumb loads. */
-  color: string;
-  /** Gate: only viewers holding `board.view` may hit the attachment API. */
-  enabled: boolean;
-}) {
-  // undefined = still loading (spinner), null = no image (render no plate at all)
-  const [url, setUrl] = useState<string | null | undefined>(() => {
-    // synchronous cache hit — no spinner flash when the thumb is already known
-    if (!enabled || issue.attachmentCount <= 0) return null;
-    const hit = thumbCache.get(issue.id);
-    return hit && hit.count === issue.attachmentCount ? hit.url : undefined;
-  });
-
-  useEffect(() => {
-    if (!enabled || issue.attachmentCount <= 0) {
-      setUrl(null);
-      return;
-    }
-    let alive = true;
-    loadFolderThumb(issue.id, issue.attachmentCount).then((u) => {
-      if (alive) setUrl(u);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [issue.id, issue.attachmentCount, enabled]);
-
-  /* No image to show — no attachments at all, files that aren't pictures, or
-     no `board.view` — so the card skips the plate entirely instead of drawing
-     an empty one. The paperclip count on the card still signals the files. */
-  if (url === null) return null;
-
-  return (
-    <Box
-      sx={{
-        width: "100%",
-        aspectRatio: "16 / 10",
-        borderRadius: 1.5,
-        overflow: "hidden",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        bgcolor: alpha(color, 0.08),
-        border: "1px solid",
-        borderColor: "divider",
-      }}
-    >
-      {url === undefined ? (
-        <CircularProgress size={24} sx={{ color: alpha(color, 0.6) }} />
-      ) : (
-        <Box
-          component="img"
-          src={url}
-          alt=""
-          sx={{ width: "100%", height: "100%", objectFit: "cover" }}
-        />
-      )}
-    </Box>
-  );
-}
+const FOLDER_PAGE_SIZE = 25;
 
 /**
  * One level of the folder drill path (app → category → priority → status).
@@ -5684,6 +5667,8 @@ function FolderView({
   const theme = useTheme();
   const { can } = usePermissions();
   const { notify } = useNotification();
+  // การ์ดโฟลเดอร์กางชื่อป้ายได้ทีละใบ เหมือนการ์ดบนบอร์ด
+  const [expandedLabelIssueId, setExpandedLabelIssueId] = useState<number | null>(null);
   const fail = useCallback(
     (msg: string | null) => {
       if (msg) notify(msg, "error");
@@ -5705,7 +5690,6 @@ function FolderView({
   const [cardsLoading, setCardsLoading] = useState(false);
   const cardSeqRef = useRef(0);
   const cardInFlightRef = useRef<string | null>(null);
-  const canViewAttachments = can("board.view");
 
   const level =
     path.st !== null ? 5 : path.prio !== null ? 4 : path.cat !== null ? 3 : path.app !== null ? 2 : 1;
@@ -5807,7 +5791,7 @@ function FolderView({
     }
   }, [query, groupBy, pathParams, fail, t]);
 
-  /** Level 5: one page of 10 cards, appended on "ดูเพิ่มเติม" (never replaced). */
+  /** Level 5: one page of 25 cards, appended on "ดูเพิ่มเติม" (never replaced). */
   const loadCards = useCallback(
     async (targetPage: number, append: boolean) => {
       const requestKey = `${cardKey}|${targetPage}|${refreshVersion}`;
@@ -5818,7 +5802,7 @@ function FolderView({
       try {
         // Same order as the board's columns: when the card entered this
         // status (the shared `query.cardOrder` carries the direction).
-        const res = await fetchBoardIssues(query, targetPage, 10, {
+        const res = await fetchBoardIssues(query, targetPage, FOLDER_PAGE_SIZE, {
           ...pathParams,
           hideStaleDone: true,
           sort: { field: "statusChangedAt", dir: query.cardOrder },
@@ -5947,6 +5931,16 @@ function FolderView({
 
   return (
     <Box>
+      {/* Folder view grows as cards are appended ("แสดงเพิ่ม"), which makes the
+          document scrollbar appear. Hide just the bar while this view is mounted
+          — wheel/touch/keyboard scrolling still works, and switching to the
+          board/table unmounts this and brings the scrollbar back. */}
+      <GlobalStyles
+        styles={{
+          html: { scrollbarWidth: "none" },
+          "html::-webkit-scrollbar": { display: "none" },
+        }}
+      />
       {toolbar}
 
       {/* The breadcrumb (บอร์ด › แอป › หมวด › ความสำคัญ › สถานะ) no longer
@@ -6039,10 +6033,14 @@ function FolderView({
                 // Trello-style label stubs, same as the Kanban card — first 4
                 // render, the rest collapse into ONE "+N" stub (hover lists
                 // the hidden names) instead of vanishing silently
-                const maLabel = issue.maDepletedLabel ?? null;
-                const allLabels = (issue.labels ?? []).filter((lbl) => lbl.id !== maLabel?.id);
+                const maLabel = visibleMaLabel(issue);
+                const allLabels = [
+                  ...(issue.labels ?? []).filter((lbl) => lbl.id !== issue.maDepletedLabel?.id),
+                  ...(maLabel ? [maLabel] : []),
+                ];
                 const labelBars = allLabels.slice(0, 4);
                 const hiddenLabels = allLabels.slice(4);
+                const labelsExpanded = expandedLabelIssueId === issue.id;
                 const staleDays = staleDaysFor(issue, staleRules);
                 const expiringDays = expiringDaysFor(issue);
                 // ป้าย MA หมด (จาก label) ชนะ แดง "เหลือ N วัน" ชนะ ส้ม "ค้าง N วัน"
@@ -6075,79 +6073,108 @@ function FolderView({
                     "&:hover": { boxShadow: 4, transform: "translateY(-2px)" },
                   }}
                 >
-                  {/* Label colour stubs + the notice — SAME shape as the Kanban
-                      card (TrelloCardContent): MA chip (name+colour from the
-                      master-data label) wins, then near-expiry/stale text. */}
-                  {(maLabel || noticeDays != null || labelBars.length > 0) && (
+                  {/* Trello-style: ทุกป้าย (รวม MA) เป็นแถบสี — กดเพื่อกางแสดงชื่อ */}
+                  {(noticeDays != null || labelBars.length > 0) && (
                     <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-                      {labelBars.map((lbl) => (
+                      {labelBars.length > 0 && (
                         <Box
-                          key={lbl.id}
-                          title={lbl.name}
-                          sx={{
-                            width: 28,
-                            height: 8,
-                            borderRadius: "4px",
-                            bgcolor: labelColorValue(lbl.color, theme),
+                          role="button"
+                          tabIndex={0}
+                          aria-label={t("detail.labels")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedLabelIssueId((id) => (id === issue.id ? null : issue.id));
                           }}
-                        />
-                      ))}
-                      {hiddenLabels.length > 0 && (
-                        <Box
-                          title={hiddenLabels.map((l) => l.name).join(", ")}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setExpandedLabelIssueId((id) => (id === issue.id ? null : issue.id));
+                            }
+                          }}
                           sx={{
-                            minWidth: 28,
-                            height: 14,
-                            px: 0.4,
-                            borderRadius: "4px",
                             display: "flex",
                             alignItems: "center",
-                            justifyContent: "center",
-                            bgcolor: "action.selected",
-                            color: "text.secondary",
-                            fontSize: "0.575rem",
-                            fontWeight: 700,
-                            lineHeight: 1,
+                            gap: 0.5,
+                            minWidth: 0,
+                            flexWrap: "wrap",
+                            cursor: "pointer",
                           }}
                         >
-                          +{hiddenLabels.length}
+                          {labelsExpanded ? (
+                            allLabels.map((lbl) => (
+                              <Box
+                                key={lbl.id}
+                                title={lbl.name}
+                                sx={{
+                                  flexShrink: 0,
+                                  bgcolor: labelColorValue(lbl.color, theme),
+                                  color: labelChipInk(lbl.color, theme),
+                                  px: 0.6,
+                                  py: 0.15,
+                                  borderRadius: "4px",
+                                  fontSize: "0.68rem",
+                                  fontWeight: 600,
+                                  lineHeight: 1.2,
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {lbl.name}
+                              </Box>
+                            ))
+                          ) : (
+                            <>
+                              {labelBars.map((lbl) => (
+                                <Box
+                                  key={lbl.id}
+                                  title={lbl.name}
+                                  sx={{
+                                    width: 28,
+                                    height: 8,
+                                    borderRadius: "4px",
+                                    bgcolor: labelColorValue(lbl.color, theme),
+                                  }}
+                                />
+                              ))}
+                              {hiddenLabels.length > 0 && (
+                                <Box
+                                  title={hiddenLabels.map((l) => l.name).join(", ")}
+                                  sx={{
+                                    minWidth: 28,
+                                    height: 14,
+                                    px: 0.4,
+                                    borderRadius: "4px",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    bgcolor: "action.selected",
+                                    color: "text.secondary",
+                                    fontSize: "0.575rem",
+                                    fontWeight: 700,
+                                    lineHeight: 1,
+                                  }}
+                                >
+                                  +{hiddenLabels.length}
+                                </Box>
+                              )}
+                            </>
+                          )}
                         </Box>
                       )}
-                      {/* MA chip pushed to the RIGHT of the stubs — name + colour
-                          come from the label in master data, nothing hardcoded.
-                          Otherwise plain text (contract red wins over amber). */}
-                      {maLabel ? (
-                        <Box
+                      {/* ป้าย MA อยู่ในแถบสีแล้ว — ข้อความเตือนยังแพ้ป้ายเหมือนเดิม */}
+                      {!maLabel && noticeDays != null && (
+                        <Typography
                           sx={{
                             ml: "auto",
+                            color: expiringDays != null ? "error.main" : "warning.main",
+                            fontSize: "0.7rem",
+                            fontWeight: 700,
+                            lineHeight: 1,
                             flexShrink: 0,
-                            bgcolor: labelColorValue(maLabel.color, theme),
-                            color: labelChipInk(maLabel.color, theme),
-                            px: 0.7,
-                            py: 0.2,
-                            borderRadius: "4px",
-                            fontSize: "0.72rem",
-                            fontWeight: 500,
-                            lineHeight: 1.2,
                           }}
                         >
-                          {maLabel.name}
-                        </Box>
-                      ) : (
-                        noticeDays != null && (
-                          <Typography
-                            sx={{
-                              ml: "auto",
-                              color: expiringDays != null ? "error.main" : "warning.main",
-                              fontSize: "0.7rem",
-                              fontWeight: 700,
-                              lineHeight: 1,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {t(noticeKey, { days: noticeDays })}
-                          </Typography>
-                        )
+                          {t(noticeKey, { days: noticeDays })}
+                        </Typography>
                       )}
                     </Box>
                   )}
@@ -6162,28 +6189,18 @@ function FolderView({
                         label={issue.appName}
                         size="small"
                         sx={{
-                          // folder-card chip metrics (16px/0.6rem) — one notch
-                          // under the Kanban card's 18px now that the cell is
-                          // compact, so the pill doesn't out-shout the title
-                          height: 16,
-                          fontSize: "0.6rem",
-                          fontWeight: 600,
+                          // ให้แอปเด่นขึ้น — ใช้โทนฟ้าเดียวกับชิปแอปบนบอร์ด
+                          height: 20,
+                          fontSize: "0.72rem",
+                          fontWeight: 700,
                           flexShrink: 0,
                           ml: 0.5,
-                          bgcolor: "action.selected",
-                          color: "text.secondary",
+                          bgcolor: "info.main",
+                          color: "info.contrastText",
                         }}
                       />
                     )}
                   </Box>
-
-                  {/* Drive-style preview: the first image attachment only —
-                      cards without one render no plate at all */}
-                  <FolderThumb
-                    issue={issue}
-                    color={statusColor}
-                    enabled={canViewAttachments}
-                  />
 
                   <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
                     {/* Status pill mirrors the table's column: a coloured dot
@@ -6197,7 +6214,10 @@ function FolderView({
                         </Box>
                       }
                       icon={
-                        issue.isLocked ? (
+                        // A finished card is terminal — the lock badge is just
+                        // noise in the folder grid. Display-only: the lock still
+                        // governs dragging/editing everywhere else.
+                        issue.isLocked && issue.statusId !== DONE_STATUS_ID ? (
                           // `color="inherit"` keeps the lock on the tint's own
                           // text colour — without it MUI paints the icon its
                           // default grey regardless of the chip's text colour
@@ -6229,27 +6249,6 @@ function FolderView({
                         {priorityLabel(t, issue.priorityName)}
                       </Box>
                     )}
-                    {/* Stale past a rule's day count — the notice lives in the
-                        LABEL row above as plain red text (the Kanban card's
-                        treatment), not as a chip here any more */}
-                    <Box sx={{ ml: "auto", display: "flex", alignItems: "center", gap: 0.75 }}>
-                      {issue.commentCount > 0 && (
-                        <Box sx={{ display: "flex", alignItems: "center", gap: 0.2 }}>
-                          <ChatBubbleOutlineIcon sx={{ fontSize: 13, color: "text.secondary" }} />
-                          <Typography variant="caption" color="text.secondary">
-                            {issue.commentCount}
-                          </Typography>
-                        </Box>
-                      )}
-                      {issue.attachmentCount > 0 && (
-                        <Box sx={{ display: "flex", alignItems: "center", gap: 0.2 }}>
-                          <AttachFileIcon sx={{ fontSize: 13, color: "text.secondary" }} />
-                          <Typography variant="caption" color="text.secondary">
-                            {issue.attachmentCount}
-                          </Typography>
-                        </Box>
-                      )}
-                    </Box>
                   </Box>
 
                   {/* No description preview either — the full text (editable)
@@ -6258,39 +6257,57 @@ function FolderView({
                       mixed row — a card with a thumb is taller than one without */}
                   <Divider sx={{ mt: "auto" }} />
                   <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                    {assignee ? (
-                      <Avatar
-                        sx={{
-                          width: 22,
-                          height: 22,
-                          fontSize: "0.7rem",
-                          fontWeight: 700,
-                          bgcolor: "primary.main",
-                          color: "primary.contrastText",
-                        }}
-                      >
-                        {assignee.charAt(0).toUpperCase()}
-                      </Avatar>
-                    ) : (
-                      <Avatar
-                        sx={{
-                          width: 22,
-                          height: 22,
-                          bgcolor: theme.palette.grey[300],
-                          color: theme.palette.grey[600],
-                        }}
-                      >
-                        <PersonIcon sx={{ fontSize: 14 }} />
-                      </Avatar>
-                    )}
-                    <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: 1 }}>
-                      {assignee ?? "—"}
-                    </Typography>
                     <Box sx={{ display: "flex", alignItems: "center", gap: 0.35, flexShrink: 0 }}>
                       <CalendarTodayIcon sx={{ fontSize: 13, color: "text.secondary" }} />
                       <Typography variant="caption" color="text.secondary">
                         {formatDate(issue.createdAt)}
                       </Typography>
+                    </Box>
+                    {/* คอมเม้นต์/ไฟล์แนบโชว์เสมอ (0 ก็โชว์) แล้วค่อย avatar + ชื่อ
+                        อยู่ด้านขวาเป็นหน่วยเดียวกัน แบบที่ต้องการ */}
+                    <Box sx={{ ml: "auto", display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.2 }}>
+                        <ChatBubbleOutlineIcon sx={{ fontSize: 13, color: "text.secondary" }} />
+                        <Typography variant="caption" color="text.secondary">
+                          {issue.commentCount}
+                        </Typography>
+                      </Box>
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.2 }}>
+                        <AttachFileIcon sx={{ fontSize: 13, color: "text.secondary" }} />
+                        <Typography variant="caption" color="text.secondary">
+                          {issue.attachmentCount}
+                        </Typography>
+                      </Box>
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>
+                        {assignee ? (
+                          <Avatar
+                            sx={{
+                              width: 22,
+                              height: 22,
+                              fontSize: "0.7rem",
+                              fontWeight: 700,
+                              bgcolor: "primary.main",
+                              color: "primary.contrastText",
+                            }}
+                          >
+                            {assignee.charAt(0).toUpperCase()}
+                          </Avatar>
+                        ) : (
+                          <Avatar
+                            sx={{
+                              width: 22,
+                              height: 22,
+                              bgcolor: theme.palette.grey[300],
+                              color: theme.palette.grey[600],
+                            }}
+                          >
+                            <PersonIcon sx={{ fontSize: 14 }} />
+                          </Avatar>
+                        )}
+                        <Typography variant="caption" color="text.secondary" noWrap>
+                          {assignee ?? "—"}
+                        </Typography>
+                      </Box>
                     </Box>
                   </Box>
                 </Paper>
@@ -6616,6 +6633,8 @@ function BoardsPageInner() {
   // cards by pausing the lock rule in the ระบบอัตโนมัติ tab of /master-data
   const canUnlockIssue = can("issue.all.update") && unlockAvailable;
   const canManage = canEdit || canDelete || canAssign;
+  // staff-only history — one rule shared with IssueDetailDialog's ประวัติ tab
+  const canViewHistory = canViewIssueHistory(can);
   const canSeeReporter = can("issue.all.view");
   // time columns/chips are permission-driven, never role-driven
   const canSeeTime = can("time.system.view");
@@ -7292,6 +7311,7 @@ function BoardsPageInner() {
                 refreshVersion={dataVersion}
                 canManage={canManage}
                 canEdit={canEdit}
+                canViewHistory={canViewHistory}
                 isCustomer={isCustomer}
                 customerDeleteStatusIds={customerDeleteStatusIds}
                 canSeeReporter={canSeeReporter}

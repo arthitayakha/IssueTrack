@@ -101,6 +101,16 @@ function namesOf(ids: number[], programmers: ContractContact[]) {
     .filter((p): p is ContractContact => Boolean(p));
 }
 
+/**
+ * สี avatar ของแถวผู้ติดต่อใน popup เลือกคน (ทั้งรายการที่เลือก/ยังเลือกได้) —
+ * ห้าม hardcode hex ให้ดึง token จาก theme เสมอ · ส่วน chip บนการ์ดใช้สี
+ * `primary.main` แบบเดียวกับ popup รายละเอียดการ์ด (ไม่ใช้ helper นี้)
+ */
+function avatarColor(userId: number, programmers: ContractContact[]): string {
+  const index = Math.max(0, programmers.findIndex((p) => p.userId === userId));
+  return AVATAR_COLORS[index % AVATAR_COLORS.length];
+}
+
 function hasKey(map: ContactMap, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(map, key);
 }
@@ -152,7 +162,7 @@ function AddContactButton({
 
 /**
  * ป้ายผู้ติดต่อแบบกระชับ ใช้ทั้งหน้ารายการและหน้าย่อย —
- * `Chip` สีอ่อนจาก theme แสดงชื่อ (อีเมล/เบอร์อยู่ใน title) พร้อม × ตอนแก้ไข
+ * `Chip` ทรง pill มี avatar กลม + ชื่อ (อีเมล/เบอร์อยู่ใน title) พร้อม × ตอนแก้ไข
  */
 function ContactChips({
   ids,
@@ -175,6 +185,21 @@ function ContactChips({
         <Chip
           key={person.userId}
           size="small"
+          avatar={
+            <Avatar
+              sx={{
+                width: 18,
+                height: 18,
+                fontSize: "0.75rem",
+                fontWeight: 700,
+                // เหมือน avatar ของผู้แจ้ง/ผู้รับผิดชอบใน popup รายละเอียดการ์ดเป๊ะ
+                bgcolor: "primary.main",
+                color: "primary.contrastText",
+              }}
+            >
+              {person.name.charAt(0).toUpperCase()}
+            </Avatar>
+          }
           label={person.name}
           title={[person.name, person.email, person.phone].filter(Boolean).join(" · ")}
           onDelete={onRemove ? () => onRemove(person.userId) : undefined}
@@ -186,6 +211,9 @@ function ContactChips({
             borderColor: "divider",
             color: "text.primary",
             fontWeight: 600,
+            // MUI ใส่สี text.secondary ให้ `.MuiChip-avatar` — บังคับกลับให้
+            // ตัวอักษรขาวบนวงกลมสี primary เหมือน popup รายละเอียดการ์ด
+            "& .MuiChip-avatar": { color: "primary.contrastText" },
             "& .MuiChip-deleteIcon": { color: "text.secondary", opacity: 0.6 },
             "&:hover .MuiChip-deleteIcon": { opacity: 1 },
           }}
@@ -225,11 +253,6 @@ function MemberPickerPopover({
   const availableShown = programmers.filter(
     (p) => !selectedIds.includes(p.userId) && matchesQuery(p, query),
   );
-  const avatarColor = (userId: number) =>
-    AVATAR_COLORS[
-      Math.max(0, programmers.findIndex((x) => x.userId === userId)) % AVATAR_COLORS.length
-    ];
-
   return (
     <Popover
       open={open}
@@ -265,7 +288,7 @@ function MemberPickerPopover({
                   height: 28,
                   fontSize: "0.7rem",
                   fontWeight: 700,
-                  bgcolor: avatarColor(p.userId),
+                  bgcolor: avatarColor(p.userId, programmers),
                   color: "background.paper",
                 }}
               >
@@ -317,7 +340,7 @@ function MemberPickerPopover({
                     height: 28,
                     fontSize: "0.7rem",
                     fontWeight: 700,
-                    bgcolor: avatarColor(p.userId),
+                    bgcolor: avatarColor(p.userId, programmers),
                     color: "background.paper",
                   }}
                 >

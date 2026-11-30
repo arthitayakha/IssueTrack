@@ -1,7 +1,7 @@
 import { Injectable, OnModuleInit } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
-import { ALL_PERMISSIONS, permissionsForRole } from "@kanban/shared";
+import { ADMIN_DENIED_PERMISSIONS, ALL_PERMISSIONS, permissionsForRole } from "@kanban/shared";
 import type { Permission } from "@kanban/shared";
 import { RolePermission } from "./entities/role-permission.entity";
 import { PositionPermission } from "../positions/entities/position-permission.entity";
@@ -119,7 +119,9 @@ export class PermissionsService implements OnModuleInit {
       return !!posPerm && !posPerm.denied;
     }
 
-    if (role.name === "admin") return true;
+    // Admin bypasses everything EXCEPT the explicit denials — position rows
+    // were already checked above, so a position-tagged admin stays bound by it.
+    if (role.name === "admin") return !ADMIN_DENIED_PERMISSIONS.includes(permission as Permission);
 
     const rolePerm = await this.repo.findOne({ where: { roleId, permission } });
     return !!rolePerm;
@@ -135,7 +137,7 @@ export class PermissionsService implements OnModuleInit {
     }
 
     const adminRole = await this.rolesRepo.findOne({ where: { name: "admin" } });
-    if (adminRole && roleId === adminRole.id) return [...ALL_PERMISSIONS];
+    if (adminRole && roleId === adminRole.id) return [...permissionsForRole("admin")];
 
     const rolePerms = await this.repo.find({ where: { roleId } });
     return [...new Set(rolePerms.map((p) => p.permission))];
