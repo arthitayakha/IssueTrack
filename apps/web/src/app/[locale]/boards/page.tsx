@@ -1227,7 +1227,7 @@ const KanbanColumn = memo(function KanbanColumn({
   canDelete,
   canUnlockIssue,
   isDropTarget,
-  isFirstColumn,
+  customerDeleteStatusIds,
   roleName,
   timers,
   showTime,
@@ -1250,8 +1250,8 @@ const KanbanColumn = memo(function KanbanColumn({
   canDelete: boolean;
   canUnlockIssue: boolean;
   isDropTarget: boolean;
-  /** This column is the board's entry column — where customers may delete. */
-  isFirstColumn: boolean;
+  /** Statuses where a customer may permanently delete (rule or entry-column fallback). */
+  customerDeleteStatusIds: number[];
   roleName: string;
   timers: BoardTimers;
   showTime: boolean;
@@ -1397,7 +1397,10 @@ const KanbanColumn = memo(function KanbanColumn({
               issue={issue}
               canManage={canManage}
               canEdit={canEdit}
-              canDelete={canDelete && (roleName !== "customer" || isFirstColumn)}
+              canDelete={
+                canDelete &&
+                (roleName !== "customer" || customerDeleteStatusIds.includes(issue.statusId ?? -1))
+              }
               canUnlockIssue={canUnlockIssue}
               runningSince={timers.running[issue.id] ?? null}
               showTime={showTime}
@@ -2013,7 +2016,13 @@ function IssueDetailDialog({
   const canEditComment = can("comment.own.update");
   const canDeleteOwnComment = can("comment.own.delete");
   const canDeleteAnyComment = can("comment.all.delete");
-  const canViewHistory = can("issue.detail.view");
+  // "ประวัติ" เป็นสิทธิ์ของฝ่ายปฏิบัติการเท่านั้น — ลูกค้ามี `issue.detail.view`
+  // (จำเป็นต่อการเปิดรายละเอียดงาน) แต่ต้องไม่เห็นแท็บ/เมนูประวัติ
+  const canViewHistory =
+    can("issue.detail.view") &&
+    (can("issue.all.update") || can("issue.delete") || can("issue.assign"));
+  /** ไม่มีแท็บประวัติ → บังคับโชว์ความคิดเห็นแม้ caller ส่ง initialTab="history" มา */
+  const effectiveTab = canViewHistory ? tab : "comments";
   const canEditIssue = !readOnly && can("issue.all.update");
   const canSetPriority = can("priority.view") && canEditIssue;
   // Status moves need `issue.all.update` only — the status list arrives with
@@ -3489,11 +3498,13 @@ function IssueDetailDialog({
         <Box sx={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
           {/* Switching tabs must NOT collapse an inline editor — the typed
               draft stays until the footer Save/Cancel (or the field's own ✕). */}
-          <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="fullWidth" sx={{ px: 2, minHeight: 44, borderBottom: "1px solid", borderColor: "divider" }}>
-            <Tab value="comments" label={t("comments")} sx={{ minHeight: 44, fontSize: "0.85rem", textTransform: "none", fontWeight: 600 }} />
-            <Tab value="history" label={t("history")} sx={{ minHeight: 44, fontSize: "0.85rem", textTransform: "none", fontWeight: 600 }} />
-          </Tabs>
-          {tab === "comments" && canPostComment && !readOnly && (
+          {canViewHistory && (
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="fullWidth" sx={{ px: 2, minHeight: 44, borderBottom: "1px solid", borderColor: "divider" }}>
+              <Tab value="comments" label={t("comments")} sx={{ minHeight: 44, fontSize: "0.85rem", textTransform: "none", fontWeight: 600 }} />
+              <Tab value="history" label={t("history")} sx={{ minHeight: 44, fontSize: "0.85rem", textTransform: "none", fontWeight: 600 }} />
+            </Tabs>
+          )}
+          {effectiveTab === "comments" && canPostComment && !readOnly && (
             <Box sx={{ p: 2, display: "flex", gap: 1.5, alignItems: "flex-start", borderBottom: "1px solid", borderColor: "divider" }}>
               <Avatar
                 sx={{
@@ -3559,7 +3570,7 @@ function IssueDetailDialog({
               <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
                 <CircularProgress size={24} />
               </Box>
-            ) : tab === "comments" ? (
+            ) : effectiveTab === "comments" ? (
               !canViewComments ? (
                 <Typography variant="body2" color="text.secondary">{t("noCommentPermission")}</Typography>
               ) : comments.length === 0 ? (
@@ -3669,7 +3680,7 @@ function IssueDetailDialog({
                   );
                 })
               )
-            ) : tab === "history" ? (
+            ) : effectiveTab === "history" ? (
               !canViewHistory ? (
                 <Typography variant="body2" color="text.secondary">{t("noHistoryPermission")}</Typography>
               ) : logs.length === 0 ? (
@@ -4159,6 +4170,7 @@ function KanbanView({
   roleName,
   stepOnlyMoves,
   taskTypeGateIds,
+  customerDeleteStatusIds,
   staleRules,
   cardOrder,
   drillFilters,
@@ -4198,6 +4210,8 @@ function KanbanView({
    * untyped card sitting in one of them ([] = no rule, fail open).
    */
   taskTypeGateIds: number[];
+  /** Statuses where a customer may permanently delete (rule or entry-column fallback). */
+  customerDeleteStatusIds: number[];
   /** Active stale rules ({statusId, days}) — the red card border. */
   staleRules: StaleRule[];
   /**
@@ -4274,12 +4288,6 @@ function KanbanView({
    * to a single column. Table/folder already behave this way.
    */
   const visibleStatuses = localStatuses;
-
-  /**
-   * The board's entry column — `localStatuses` keeps the API's position order,
-   * so index 0 is the first column. Customers may only delete cards there.
-   */
-  const firstStatusId = localStatuses[0]?.id ?? null;
 
   /**
    * ONE request per column: `?statuses=<id>&limit=20` with the shared query.
@@ -4892,7 +4900,7 @@ function KanbanView({
                 canDelete={canDelete}
                 canUnlockIssue={canUnlockIssue}
                 isDropTarget={hoverStatusId === status.id && !!activeIssue}
-                isFirstColumn={status.id === firstStatusId}
+                customerDeleteStatusIds={customerDeleteStatusIds}
                 roleName={roleName}
                 timers={timers}
                 showTime={showTime}
@@ -4992,7 +5000,10 @@ function KanbanView({
       <ConfirmDialog
         open={!!issueToDelete}
         title={t("confirmCancel")}
-        message={t("deleteIssueConfirmTrash", { title: issueToDelete?.title ?? "" })}
+        message={t(
+          roleName === "customer" ? "deleteIssueConfirmPermanent" : "deleteIssueConfirmTrash",
+          { title: issueToDelete?.title ?? "" },
+        )}
         confirmLabel={t("confirm")}
         cancelLabel={t("cancel")}
         onConfirm={handleDeleteIssue}
@@ -5012,12 +5023,12 @@ function TableView({
   refreshVersion,
   canManage,
   canEdit,
+  isCustomer,
+  customerDeleteStatusIds,
   canSeeReporter,
-  canViewOwnHistory,
   timers,
   canSeeTrackedTime,
   canSeeActualTime,
-  currentUserId,
   onRefresh,
   toolbar,
 }: {
@@ -5034,12 +5045,13 @@ function TableView({
   canManage: boolean;
   /** `issue.all.update` — gates the delete row (same as the board card's). */
   canEdit: boolean;
+  isCustomer: boolean;
+  /** Statuses where a customer may permanently delete (rule or entry-column fallback). */
+  customerDeleteStatusIds: number[];
   canSeeReporter: boolean;
-  canViewOwnHistory: boolean;
   timers: BoardTimers;
   canSeeTrackedTime: boolean;
   canSeeActualTime: boolean;
-  currentUserId: string | null;
   onRefresh: () => void;
   toolbar?: React.ReactNode;
 }) {
@@ -5155,12 +5167,6 @@ function TableView({
     return resolveStatusColor(theme, s?.color, s?.name);
   };
 
-  const canViewHistory = (issue: BoardIssue) =>
-    canManage ||
-    (canViewOwnHistory &&
-      issue.customerId != null &&
-      String(issue.customerId) === currentUserId);
-
   return (
     <Box>
       {toolbar && (
@@ -5193,7 +5199,7 @@ function TableView({
             <DataTableCell>{t("created")}</DataTableCell>
             {canSeeTrackedTime && <DataTableCell>{t("trackedTime")}</DataTableCell>}
             {canSeeActualTime && <DataTableCell>{t("detail.time.actualLabel")}</DataTableCell>}
-            {(canManage || canViewOwnHistory) && (
+            {canManage && (
               <DataTableCell align="right" sx={{ width: "1%", whiteSpace: "nowrap" }}>
                 {t("actions")}
               </DataTableCell>
@@ -5272,7 +5278,7 @@ function TableView({
                       <ActualTimeCell issue={issue} />
                     </DataTableCell>
                   )}
-                  {(canManage || canViewOwnHistory) && (
+                  {canManage && (
                     <DataTableCell align="right" sx={{ width: "1%", whiteSpace: "nowrap" }}>
                       <IconButton
                         size="small"
@@ -5318,7 +5324,7 @@ function TableView({
                             <ListItemText>{t("edit")}</ListItemText>
                           </MenuItem>
                         )}
-                        {actionAnchor && canViewHistory(actionAnchor.issue) && (
+                        {actionAnchor && (
                           <MenuItem
                             onClick={() => {
                               const selected = actionAnchor?.issue;
@@ -5333,8 +5339,10 @@ function TableView({
                             <ListItemText>{t("history")}</ListItemText>
                           </MenuItem>
                         )}
-                        {/* "ลบ" — ส่งการ์ดไปถังขยะ (รายการ "ยกเลิก" ใน toolbar) */}
-                        {canManage && (
+                        {/* "ลบ" — staff ส่งถังขยะ / ลูกค้าลบถาวรเฉพาะสถานะที่กฎอนุญาต */}
+                        {canManage &&
+                          (!isCustomer ||
+                            customerDeleteStatusIds.includes(actionAnchor?.issue.statusId ?? -1)) && (
                           <MenuItem
                             onClick={() => {
                               const selected = actionAnchor?.issue;
@@ -5367,7 +5375,7 @@ function TableView({
                       (canSeeReporter ? 1 : 0) +
                       (canSeeTrackedTime ? 1 : 0) +
                       (canSeeActualTime ? 1 : 0) +
-                      (canManage || canViewOwnHistory ? 1 : 0)
+                      (canManage ? 1 : 0)
                     }
                     sx={{ py: 6, color: "text.secondary" }}
                   >
@@ -5409,7 +5417,10 @@ function TableView({
       <ConfirmDialog
         open={!!issueToDelete}
         title={t("confirmCancel")}
-        message={t("deleteIssueConfirmTrash", { title: issueToDelete?.title ?? "" })}
+        message={t(
+          isCustomer ? "deleteIssueConfirmPermanent" : "deleteIssueConfirmTrash",
+          { title: issueToDelete?.title ?? "" },
+        )}
         confirmLabel={t("confirm")}
         cancelLabel={t("cancel")}
         onConfirm={handleDeleteIssue}
@@ -6317,6 +6328,9 @@ function BoardsPageInner() {
   // there ([] = no rule / lookup failed → fail open, the server's 422 is the
   // backstop)
   const [taskTypeGateIds, setTaskTypeGateIds] = useState<number[]>([]);
+  // statuses where a customer may permanently delete (the delete-switch rule,
+  // or the entry column when no rule is active) — the board hides "ลบ" elsewhere
+  const [customerDeleteStatusIds, setCustomerDeleteStatusIds] = useState<number[]>([]);
   // any active `issue.unlock` rule — a locked card only offers its unlock
   // button while the rules allow a release (false while the lookup fails)
   const [unlockAvailable, setUnlockAvailable] = useState(false);
@@ -6499,7 +6513,6 @@ function BoardsPageInner() {
   const canUnlockIssue = can("issue.all.update") && unlockAvailable;
   const canManage = canEdit || canDelete || canAssign;
   const canSeeReporter = can("issue.all.view");
-  const canViewOwnHistory = can("issue.own.view");
   // time columns/chips are permission-driven, never role-driven
   const canSeeTime = can("time.system.view");
   const canSeeActualTime = can("time.actual.view");
@@ -6579,6 +6592,7 @@ function BoardsPageInner() {
         fetchMovePolicy().catch(() => ({
           stepOnly: false,
           requireTaskTypeStatusIds: [] as number[],
+          customerDeleteStatusIds: [] as number[],
           unlockAvailable: false,
           staleRules: [],
           hideStaleRules: [],
@@ -6596,6 +6610,7 @@ function BoardsPageInner() {
       if (policy.status === "fulfilled") {
         setStepOnlyMoves(policy.value.stepOnly);
         setTaskTypeGateIds(policy.value.requireTaskTypeStatusIds ?? []);
+        setCustomerDeleteStatusIds(policy.value.customerDeleteStatusIds ?? []);
         setUnlockAvailable(Boolean(policy.value.unlockAvailable));
         setStaleRules(policy.value.staleRules ?? []);
         setHideStaleRules(policy.value.hideStaleRules ?? []);
@@ -7120,6 +7135,7 @@ function BoardsPageInner() {
                 roleName={roleName}
                 stepOnlyMoves={stepOnlyMoves}
                 taskTypeGateIds={taskTypeGateIds}
+                customerDeleteStatusIds={customerDeleteStatusIds}
                 staleRules={staleRules}
                 cardOrder={cardOrder}
                 drillFilters={drillFilters}
@@ -7140,12 +7156,12 @@ function BoardsPageInner() {
                 refreshVersion={dataVersion}
                 canManage={canManage}
                 canEdit={canEdit}
+                isCustomer={isCustomer}
+                customerDeleteStatusIds={customerDeleteStatusIds}
                 canSeeReporter={canSeeReporter}
-                canViewOwnHistory={canViewOwnHistory}
                 timers={timers}
                 canSeeTrackedTime={canSeeTime}
                 canSeeActualTime={canSeeActualTime}
-                currentUserId={currentUserId}
                 onRefresh={bumpData}
                 toolbar={toolbar}
               />

@@ -213,6 +213,10 @@ export default function TriggerPicker({
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
+          // เลื่อนได้เหมือนเดิม แต่ไม่โชว์แถบสกอร์บาร์
+          scrollbarWidth: "none",
+          msOverflowStyle: "none",
+          "&::-webkit-scrollbar": { display: "none" },
           pr: 0.5,
         }}
       >

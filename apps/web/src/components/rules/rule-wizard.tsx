@@ -391,6 +391,10 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
           flex: 1,
           minHeight: 0,
           overflow: "auto",
+          // เลื่อนได้เหมือนเดิม แต่ไม่โชว์แถบสกอร์บาร์ (สูตรเดียวกับถังขยะ/ตำแหน่งงาน)
+          scrollbarWidth: "none",
+          msOverflowStyle: "none",
+          "&::-webkit-scrollbar": { display: "none" },
           display: "flex",
           flexDirection: "column",
         }}

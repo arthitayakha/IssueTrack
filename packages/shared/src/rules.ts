@@ -356,6 +356,24 @@ export const RULE_ACTIONS: RuleActionDef[] = [
     configSchema: { status: { type: "status", required: true } },
   },
   {
+    // A read-at-delete-time switch, not an event reaction: the status where a
+    // customer may PERMANENTLY delete their own card lives in `actionConfig`
+    // (the same shape as `issue.require_task_type`) so the board's delete
+    // button and `IssuesService.remove()` can never disagree. Pause the rule
+    // (or have none) and the entry column is used again — fail-safe. The
+    // permission itself stays `issue.delete`; this only picks the status.
+    key: "issue.customer_delete_status",
+    category: "card",
+    status: "supported",
+    label: { th: "กำหนดสถานะที่ลูกค้าลบงานได้", en: "Set status where customers may delete" },
+    description: {
+      th: "ลูกค้าลบงานตัวเองได้ถาวรเฉพาะงานที่อยู่ในสถานะที่เลือกไว้ในขั้นที่ ① (เมื่อการ์ดถูกลากไปยัง ...) — สถานะอื่นลบไม่ได้, pause กฎเมื่อไหร่กลับไปใช้คอลัมน์แรกตามเดิม",
+      en: "Customers may permanently delete their own cards only in the status picked in step ① (when a card is moved to ...) — other statuses are refused; pause the rule to fall back to the first column",
+    },
+    // No configSchema — the status comes from step ①'s `to_status` condition
+    // (just like the status lock), so the wizard has a single dropdown.
+  },
+  {
     // acts as an on/off switch, not a per-event action: while any rule with
     // this key is active the server refuses a drag that skips a column, and
     // pausing it brings free dragging back. Its conditions are ignored on
@@ -622,6 +640,12 @@ export const INVALID_ACTION_COMBOS: Array<{ trigger: string; action: string }> =
 const MOVE_GUARD_ACTIONS = new Set(["issue.move_step_only", "issue.require_task_type"]);
 
 /**
+ * The customer-delete switch — also a status picker read before a write, so it
+ * travels with the other read-at-write guards and is never fired as an event.
+ */
+const DELETE_GUARD_ACTIONS = new Set(["issue.customer_delete_status"]);
+
+/**
  * The board-policy actions — read at query time (border/sweep/SQL filter),
  * never fired as an event. They travel as a pair with the `board.policy`
  * trigger: that trigger offers exactly these, and these show up for no
@@ -635,6 +659,9 @@ export function isActionCompatible(triggerKey: string | null, actionKey: string)
   if (BOARD_POLICY_ACTIONS.has(actionKey)) return false;
   // a move guard only makes sense on the way into a move (`issue.moved`)
   if (MOVE_GUARD_ACTIONS.has(actionKey)) return triggerKey === "issue.moved";
+  // same for the delete switch — it is read when a delete is attempted, not
+  // fired by any event, so it must not become a global rule on another trigger
+  if (DELETE_GUARD_ACTIONS.has(actionKey)) return triggerKey === "issue.moved";
   return !INVALID_ACTION_COMBOS.some((c) => c.trigger === triggerKey && c.action === actionKey);
 }
 
@@ -643,6 +670,7 @@ export const RULE_ACTION_RECOMMENDATIONS: Record<string, string[]> = {
   "issue.moved": [
     "issue.move_step_only",
     "issue.require_task_type",
+    "issue.customer_delete_status",
     "work_session.start",
     "work_session.stop",
     "work_session.reset",

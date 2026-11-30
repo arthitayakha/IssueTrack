@@ -57,3 +57,34 @@ export const appDialogContentSizing = {
   overflowY: "auto",
   overflowX: "hidden",
 };
+
+/**
+ * เหมือน `appDialogPaperSx` / `appDialogSx` ทุกประการ แต่รับความสูงเอง —
+ * ใช้กับป๊อปอัพที่ต้องการสูงกว่ามาตรฐานโดยไม่แตะ dialog อื่นที่ใช้ constant เดิม
+ * (ความกว้างยังล็อกเท่าเดิม; ต้องส่งคู่ PaperProps + sx เพราะสองจุดมี !important).
+ */
+export function appDialogSizingOf(height: number = APP_DIALOG_HEIGHT) {
+  const sizing = {
+    ...lockedSizing,
+    height: `${height}px`,
+    minHeight: `${height}px`,
+    maxHeight: `${height}px`,
+  };
+  return {
+    paperSx: sizing,
+    dialogSx: {
+      "& .MuiDialog-paper": {
+        ...sizing,
+        width: `${APP_DIALOG_WIDTH}px !important`,
+        height: `${height}px !important`,
+        minWidth: `${APP_DIALOG_WIDTH}px !important`,
+        maxWidth: `${APP_DIALOG_WIDTH}px !important`,
+        minHeight: `${height}px !important`,
+        maxHeight: `${height}px !important`,
+        flexShrink: 0,
+        flexGrow: 0,
+        overflow: "hidden",
+      },
+    },
+  };
+}

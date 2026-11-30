@@ -137,25 +137,29 @@ export default function StatusDonut({
         </Box>
 
         <DonutChart
-          rows={rows}
+          // ไม่มีงาน → ให้ DonutChart ใช้ empty state (ข้อความกลางการ์ด)
+          // แทนตารางสถานะที่เป็น 0 ทุกแถว
+          rows={total > 0 ? rows : []}
           emptyText={t("status.empty")}
           onSliceClick={onSelect}
           colorOf={(row) => resolveStatusColor(theme, row.color, row.name)}
           selectedId={selectedId}
         />
 
-        <Box
-          sx={{
-            mt: 1.5,
-            pt: 1.25,
-            borderTop: "1px solid",
-            borderColor: "divider",
-          }}
-        >
-          <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
-            {t("status.total", { count: total })}
-          </Typography>
-        </Box>
+        {total > 0 && (
+          <Box
+            sx={{
+              mt: 1.5,
+              pt: 1.25,
+              borderTop: "1px solid",
+              borderColor: "divider",
+            }}
+          >
+            <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+              {t("status.total", { count: total })}
+            </Typography>
+          </Box>
+        )}
       </Card>
     </>
   );

@@ -1449,7 +1449,7 @@ export default function UsersPage() {
               "&::-webkit-scrollbar": { display: "none" },
             }}
           >
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 2, mt: 1 }}>
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 2, mt: 2 }}>
               <TextField
                 label={t("columnPosition")}
                 value={positionForm.name}
@@ -1488,10 +1488,8 @@ export default function UsersPage() {
                 </Select>
               </FormControl>
               <Box>
-                <Typography variant="subtitle2" gutterBottom>
-                  {t("positionPermissions")}
-                </Typography>
-                <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 1 }}>
+                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mb: 1 }}>
+                  <Typography variant="subtitle2">{t("positionPermissions")}</Typography>
                   <FormControlLabel
                     control={
                       <Checkbox

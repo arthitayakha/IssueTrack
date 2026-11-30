@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import type { Response } from "express";
@@ -25,6 +25,8 @@ function resolveFilePath(storedPath: string): string {
 
 @Injectable()
 export class AttachmentsService {
+  private readonly logger = new Logger(AttachmentsService.name);
+
   constructor(
     @InjectRepository(Attachment)
     private readonly attachments: Repository<Attachment>,
@@ -134,5 +136,26 @@ export class AttachmentsService {
     }
     await this.attachments.remove(attachment);
     return { deleted: true };
+  }
+
+  /**
+   * Called when a customer permanently deletes a card. The DB cascade would
+   * remove the rows but leave the files on disk, so unlink them first (and the
+   * rows too, for a clean state). A missing/unreadable file must never block
+   * the delete — fail open, same contract as `remove()`'s best-effort cleanup.
+   */
+  async removeAllForIssue(issueId: number): Promise<void> {
+    const rows = await this.attachments.find({ where: { issueId } });
+    for (const row of rows) {
+      const fullPath = resolveFilePath(row.filePath);
+      if (!existsSync(fullPath)) continue;
+      try {
+        unlinkSync(fullPath);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`could not unlink attachment ${row.id}: ${message}`);
+      }
+    }
+    await this.attachments.delete({ issueId });
   }
 }

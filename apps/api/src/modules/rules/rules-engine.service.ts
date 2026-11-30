@@ -269,6 +269,35 @@ export class RulesEngineService {
   }
 
   /**
+   * Statuses where an active `issue.customer_delete_status` rule lets a
+   * customer permanently delete their own card. The status comes from STEP ①
+   * of the wizard — the trigger's `to_status` condition ("when a card is moved
+   * to <status>"), or `from_status` for the "moved away from" template — the
+   * same condition the status lock reads, so the wizard needs ONE dropdown
+   * and the sentence on the review screen matches what the server enforces.
+   * `IssuesService.remove()` and the board's move-policy payload read this same
+   * list. An empty list (no active rule, no/bad status in the condition, or a
+   * broken lookup) falls back to the entry column — fail-safe, never "anywhere".
+   */
+  async customerDeleteStatuses(): Promise<number[]> {
+    try {
+      const rules = await this.rules.find({
+        where: { actionKey: "issue.customer_delete_status", isActive: true },
+      });
+      const ids = rules
+        .flatMap((rule) => rule.conditions ?? [])
+        .filter((c) => c.field === "to_status" || c.field === "from_status" || c.field === "status")
+        .map((c) => Number(c.value))
+        .filter((id) => Number.isInteger(id) && id > 0);
+      return [...new Set(ids)];
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`customer-delete status lookup failed: ${message}`);
+      return [];
+    }
+  }
+
+  /**
    * The status one `issue.require_task_type` rule gates — its
    * `actionConfig.status`, an integer id, or null when it is missing/garbage.
    * The single parser behind BOTH readers (the field lock in `statusGates()`
@@ -407,6 +436,11 @@ export class RulesEngineService {
         // same deal as the step-only guard: the status gate is read before the
         // write via taskTypeGateStatuses(), so nothing runs on the event itself
         return { applied: false, reason: "checked before the move, not on it" };
+      case "issue.customer_delete_status":
+        // not an event action — `IssuesService.remove()` consults the status
+        // list (customerDeleteStatuses()) before deleting, so nothing runs
+        // when an event happens to fire on such a rule
+        return { applied: false, reason: "checked before the delete, not on an event" };
       case "issue.notify_stale":
         // policy, not an event: the daily 09:00 sweep (stale-cards.service)
         // notifies once per sitting and the board/folder draw the red border

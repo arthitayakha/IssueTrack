@@ -645,6 +645,55 @@ describe("RulesEngineService.taskTypeGateStatuses — the type-before-move gate"
   });
 });
 
+describe("RulesEngineService.customerDeleteStatuses — the permanent-delete switch", () => {
+  it("reads the status from step ①'s condition, not from an old action param", async () => {
+    const { engine, rules } = makeEngine();
+    rules.find.mockResolvedValue([
+      rule({
+        actionKey: "issue.customer_delete_status",
+        conditions: [{ field: "to_status", operator: "=", value: "1" }],
+        // a rule saved before the dropdown was removed would still carry this
+        actionConfig: { status: 99 },
+      }),
+      rule({
+        id: 2,
+        actionKey: "issue.customer_delete_status",
+        conditions: [{ field: "from_status", operator: "=", value: "7" }],
+      }),
+      rule({
+        id: 3,
+        actionKey: "issue.customer_delete_status",
+        conditions: [{ field: "actor_role", operator: "=", value: "admin" }],
+      }),
+    ]);
+
+    expect((await engine.customerDeleteStatuses()).sort()).toEqual([1, 7]);
+    expect(rules.find).toHaveBeenCalledWith({
+      where: { actionKey: "issue.customer_delete_status", isActive: true },
+    });
+  });
+
+  it("skips a garbage/missing status in the condition instead of allowing any card", async () => {
+    const { engine, rules } = makeEngine();
+    rules.find.mockResolvedValue([
+      rule({
+        actionKey: "issue.customer_delete_status",
+        conditions: [{ field: "to_status", operator: "=", value: "abc" }],
+      }),
+      rule({ id: 2, actionKey: "issue.customer_delete_status" }),
+    ]);
+
+    expect(await engine.customerDeleteStatuses()).toEqual([]);
+  });
+
+  it("fails open (empty list → entry-column fallback) when the lookup breaks", async () => {
+    const { engine, rules } = makeEngine();
+    rules.find.mockRejectedValue(new Error("connection lost"));
+
+    expect(await engine.customerDeleteStatuses()).toEqual([]);
+  });
+});
+
 describe("RulesEngineService.statusGates — the taskType set (field lock)", () => {
   it("collects actionConfig.status of active rules, unfiltered by the asked statuses", async () => {
     const { engine, rules } = makeEngine();

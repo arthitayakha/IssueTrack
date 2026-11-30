@@ -208,6 +208,10 @@ export const ROLE_PERMISSIONS: Record<RoleName, readonly Permission[]> = {
     "issue.assigned.view",
     "issue.detail.view",
     "issue.own.update",
+    // permission only — the status where this applies comes from the
+    // `issue.customer_delete_status` rule (fallback: entry column), and
+    // ownership + status are re-checked server-side before the permanent delete
+    "issue.delete",
     "comment.view",
     "comment.create",
     "comment.own.update",

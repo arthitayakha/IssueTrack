@@ -403,6 +403,23 @@ export default function LogsPage() {
                 {v ? t(`type.${v}`) : t("filters.typeAll")}
               </Typography>
             )}
+            /* เมนูแบบเดียวกับ view picker ของ /reports (pillMenuProps) — มุมโค้ง
+               + ขอบ + เงาจาก theme; กล่องปิด/แถวเมนูเหมือนกันอยู่แล้ว */
+            MenuProps={{
+              slotProps: {
+                paper: {
+                  sx: {
+                    borderRadius: "14px",
+                    mt: 1,
+                    p: 0.75,
+                    border: "1px solid",
+                    borderColor: "divider",
+                    boxShadow: theme.custom.cardShadow,
+                    maxWidth: 320,
+                  },
+                },
+              },
+            }}
             sx={TYPE_SELECT_SX}
             inputProps={{ "aria-label": t("filters.type") }}
           >

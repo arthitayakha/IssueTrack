@@ -296,7 +296,17 @@ export default function RunHistoryDialog({ onClose }: RunHistoryDialogProps) {
 
         {/* กล่องตารางเลื่อนกลาง (flex:1 + minHeight:0 + overflowY) — โหลด/พัง/ว่าง/ตาราง
             อยู่ในกลองนี้ทั้งหมด ให้ pagination ด้านล่างเป็นคนตรึงขอบป๊อปอัพ */}
-        <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        {/* เลื่อนได้เหมือนเดิม แต่ไม่โชว์แถบสกอร์บาร์ (สูตรเดียวกับถังขยะ/ตำแหน่งงาน) */}
+        <Box
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            scrollbarWidth: "none",
+            msOverflowStyle: "none",
+            "&::-webkit-scrollbar": { display: "none" },
+          }}
+        >
           {loading ? (
             <Box sx={{ display: "flex", justifyContent: "center", py: 8 }}>
               <CircularProgress />

@@ -155,7 +155,7 @@
       "title": "Issue overview",
       "hint": "Click a slice to filter the dashboard by this status",
       "filtered": "Filtered: {name} — click again to clear",
-      "empty": "No statuses yet",
+      "empty": "No issues with a status yet",
       "total": "Total {count} issues"
     },
     "filter": {
@@ -250,6 +250,7 @@
     "deleteIssue": "Delete Issue",
     "deleteIssueConfirm": "Are you sure you want to delete \"{title}\"?",
     "deleteIssueConfirmTrash": "Are you sure you want to cancel \"{title}\"? (You can restore it from the \"Cancelled\" list)",
+    "deleteIssueConfirmPermanent": "Permanently delete \"{title}\"? This cannot be undone.",
     "filter": {
       "label": "Filter",
       "keyword": "Keyword",

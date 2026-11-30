@@ -8,7 +8,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { DeepPartial, Repository, type SelectQueryBuilder } from "typeorm";
+import { DeepPartial, In, Repository, type SelectQueryBuilder } from "typeorm";
 import { Issue } from "./entities/issue.entity";
 import { ActivityLog } from "../activity-logs/entities/activity-log.entity";
 import { User } from "../auth/entities/user.entity";
@@ -16,6 +16,8 @@ import { IssueStatus } from "../issue-statuses/entities/issue-status.entity";
 import { Category } from "../categories/entities/category.entity";
 import { Label } from "../labels/entities/label.entity";
 import { WorkSessionsService } from "../work-sessions/work-sessions.service";
+import { WorkSession } from "../work-sessions/entities/work-session.entity";
+import { AttachmentsService } from "../attachments/attachments.service";
 import { ActorInfo } from "../activity-logs/activity-logs.service";
 import { PermissionsService } from "../permissions/permissions.service";
 import { RulesEngineService, type StatusGates } from "../rules/rules-engine.service";
@@ -175,6 +177,8 @@ export class IssuesService {
     // (แอป × บริษัทผู้แจ้ง) ผ่าน `AppsService.isPairExpired()` (AppsModule ส่งออก
     // อยู่แล้ว ไม่มีวงกลม: AppsModule ไม่ได้ import IssuesModule)
     private readonly apps: AppsService,
+    // permanent customer deletes must remove attachment FILES as well as rows
+    private readonly attachments: AttachmentsService,
   ) {}
 
 async findAll(
@@ -1212,6 +1216,10 @@ private async buildFindAllQuery(
       // ประเภทงาน before the card may leave — the board refuses the drop
       // preview for an untyped card sitting in one of them ([] = no rule)
       requireTaskTypeStatusIds: [...(await this.rulesEngine.taskTypeGateStatuses())],
+      // statuses where a customer may permanently delete their own card (the
+      // active delete-switch rule, or the entry column when none is active) —
+      // the board hides "ลบ" everywhere else; the server's 403 is the backstop
+      customerDeleteStatusIds: await this.customerDeletableStatusIds(),
       // active stale rules ({statusId, days}) — the board/folder draw the red
       // border from these + each card's statusChangedAt; [] = fail open
       staleRules: await this.rulesEngine.staleRules(),
@@ -1407,8 +1415,8 @@ private async buildFindAllQuery(
 
   /**
    * The board's entry column: the status with the lowest `position`, i.e. the
-   * first column the API serves. Used by the customer delete rule — the name
-   * ("Backlog" / "รอรับเรื่อง") is display-only and must not gate permission.
+   * first column the API serves. The FALLBACK for the customer delete switch
+   * (no active `issue.customer_delete_status` rule) — never keyed off a name.
    */
   private async firstColumnStatusId(): Promise<number | null> {
     const [first] = await this.issueStatuses.find({
@@ -1416,6 +1424,19 @@ private async buildFindAllQuery(
       take: 1,
     });
     return first?.id ?? null;
+  }
+
+  /**
+   * Where a customer may delete, resolved once per request: the statuses named
+   * by active `issue.customer_delete_status` rules, or — when none is active or
+   * the lookup breaks — the entry column (the old behaviour, fail-safe). Shared
+   * with `movePolicy()` so the board's delete button and this guard agree.
+   */
+  private async customerDeletableStatusIds(): Promise<number[]> {
+    const configured = await this.rulesEngine.customerDeleteStatuses().catch(() => []);
+    if (configured.length > 0) return configured;
+    const first = await this.firstColumnStatusId();
+    return first != null ? [first] : [];
   }
 
   async remove(id: number, actor?: ActorInfo | null) {
@@ -1426,24 +1447,53 @@ private async buildFindAllQuery(
     if (!issue) {
       throw new NotFoundException(`Issue ${id} not found`);
     }
-    // The rule is "a customer may only clear cards out of the board's first
-    // column" (the entry/backlog column). Key it off the column order, never
-    // the status name: renaming Backlog → "รอรับเรื่อง" must not lock every
-    // customer out of deleting anything.
-    if (actor?.actorRole === "customer") {
-      const firstColumnId = await this.firstColumnStatusId();
-      if (!firstColumnId || issue.statusId !== firstColumnId) {
+
+    const isCustomer = actor?.actorRole === "customer";
+    if (isCustomer) {
+      // A customer's "ลบ" is permanent — own card only, and only in the
+      // status the rule (or the entry-column fallback) allows.
+      if (issue.customerId !== actor?.actorId) {
+        throw new ForbiddenException("Customer can only delete their own issues");
+      }
+      const deletable = await this.customerDeletableStatusIds();
+      if (issue.statusId == null || !deletable.includes(issue.statusId)) {
         throw new ForbiddenException(
-          "Customer can only delete issues in the first column",
+          "Customer can only delete issues in an allowed status",
         );
       }
     }
-    // close a still-running timer first, so the trash never keeps one open
+
+    if (isCustomer) {
+      // Permanent delete. Attachment FILES have to go before the cascade drops
+      // their rows; `work_sessions` has no ON DELETE CASCADE in this DB, and
+      // `activity_logs` has no FK at all, so both are cleaned explicitly.
+      await this.attachments.removeAllForIssue(id);
+      await this.issues.manager.transaction(async (manager) => {
+        await manager.getRepository(WorkSession).delete({ issueId: id });
+        await manager.getRepository(ActivityLog).delete({
+          entityId: id,
+          action: In([
+            "card.created",
+            "card.edited",
+            "card.moved",
+            "card.unlocked",
+            "card.assigned",
+            "card.deleted",
+            "card.restored",
+            "comment.created",
+          ]),
+        });
+        await manager.getRepository(Issue).delete({ id });
+      });
+      // no bell / activity row: every one of them would point at a deleted card
+      return { deleted: true, permanent: true };
+    }
+
+    // staff keep the recycle bin — the old soft delete, unchanged
     await this.workSessions.stop(id);
     issue.deletedAt = new Date();
     issue.deletedBy = actor?.actorId ?? null;
     await this.issues.save(issue);
-    // notify assignee + reporter that the issue was deleted (soft)
     await this.notifications.notifyIssueEvent({
       issue,
       action: "deleted",

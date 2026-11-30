@@ -102,6 +102,8 @@ function makeService() {
     staleRules: jest.fn().mockResolvedValue([]),
     // the hide-from-board policy: nothing hides by default
     hideStaleRules: jest.fn().mockResolvedValue([]),
+    // customer delete switch: no status configured → entry-column fallback
+    customerDeleteStatuses: jest.fn().mockResolvedValue([]),
   };
   const notifications = {
     notifyIssueEvent: jest.fn().mockResolvedValue(undefined),
@@ -113,6 +115,17 @@ function makeService() {
   const maUsage = { checkAndNotify: jest.fn().mockResolvedValue(undefined) };
   // "MA หมดอายุ → รับงาน MA/Requirement ไม่ได้" — off (ยังไม่หมดอายุ) by default
   const apps = { isPairExpired: jest.fn().mockResolvedValue(false) };
+  // permanent customer deletes unlink attachment files before the cascade
+  const attachments = { removeAllForIssue: jest.fn().mockResolvedValue(undefined) };
+  // one shared delete stub inside the manager transaction (work sessions,
+  // activity logs, then the issue itself)
+  const txDelete = jest.fn().mockResolvedValue({ affected: 1 });
+  Object.assign(issues, {
+    manager: {
+      transaction: jest.fn(async (fn: (m: unknown) => Promise<unknown>) =>
+        fn({ getRepository: jest.fn().mockReturnValue({ delete: txDelete }) })),
+    },
+  });
   const service = new IssuesService(
     ...( [
       issues,
@@ -127,6 +140,7 @@ function makeService() {
       notifications,
       maUsage,
       apps,
+      attachments,
     ] as unknown as ServiceArgs ),
   );
   return {
@@ -140,6 +154,8 @@ function makeService() {
     notifications,
     maUsage,
     apps,
+    attachments,
+    txDelete,
   };
 }
 
@@ -627,6 +643,7 @@ describe("IssuesService.movePolicy — what the card menu keys off", () => {
       stepOnly: true,
       unlockAvailable: true,
       requireTaskTypeStatusIds: [1, 2],
+      customerDeleteStatusIds: [],
       staleRules: [],
       hideStaleRules: [],
     });
@@ -650,31 +667,35 @@ describe("IssuesService.remove — running timer", () => {
 describe("IssuesService.remove — customer delete rule (first column, not the name)", () => {
   const CUSTOMER = { actorId: 2, actorName: "arthitaya", actorRole: "customer" };
 
-  it("lets a customer clear a card out of the first column — renamed to Thai or not", async () => {
-    const { service, issues, issueStatuses, workSessions } = makeService();
-    // column order is the rule; the name shown here is already Thai
+  it("lets a customer permanently delete their own card in the first column — renamed to Thai or not", async () => {
+    const { service, issues, issueStatuses, workSessions, attachments } = makeService();
+    // column order is the fallback; the name shown here is already Thai
     issueStatuses.find.mockResolvedValue([{ id: 1 }]);
     issues.findOne.mockResolvedValue(
-      issueRow({ statusId: 1, status: { name: "รอรับเรื่อง" } }),
+      issueRow({ statusId: 1, customerId: 2, status: { name: "รอรับเรื่อง" } }),
     );
 
-    await service.remove(5, CUSTOMER);
+    await expect(service.remove(5, CUSTOMER)).resolves.toEqual({
+      deleted: true,
+      permanent: true,
+    });
 
-    expect(workSessions.stop).toHaveBeenCalledWith(5);
-    expect(issues.save).toHaveBeenCalled();
-  });
-
-  it("refuses a card outside the first column even when its name still reads Backlog", async () => {
-    const { service, issues, issueStatuses, workSessions } = makeService();
-    issueStatuses.find.mockResolvedValue([{ id: 1 }]);
-    issues.findOne.mockResolvedValue(
-      issueRow({ statusId: 9, status: { name: "Backlog" } }),
-    );
-
-    await expect(service.remove(5, CUSTOMER)).rejects.toThrow("first column");
-
+    // a permanent delete never touches the trash path
+    expect(attachments.removeAllForIssue).toHaveBeenCalledWith(5);
     expect(workSessions.stop).not.toHaveBeenCalled();
     expect(issues.save).not.toHaveBeenCalled();
+  });
+
+  it("refuses a card outside the allowed status even when its name still reads Backlog", async () => {
+    const { service, issues, issueStatuses, attachments } = makeService();
+    issueStatuses.find.mockResolvedValue([{ id: 1 }]);
+    issues.findOne.mockResolvedValue(
+      issueRow({ statusId: 9, customerId: 2, status: { name: "Backlog" } }),
+    );
+
+    await expect(service.remove(5, CUSTOMER)).rejects.toThrow("allowed status");
+
+    expect(attachments.removeAllForIssue).not.toHaveBeenCalled();
   });
 });
 
@@ -1818,5 +1839,97 @@ describe("IssuesService.groupCounts — the folder view's grouped tiles", () => 
     const builder = builderOf(issues);
     expect(builder.leftJoin).toHaveBeenCalledWith("issue.priority", "priority");
     expect(builder.orderBy).toHaveBeenCalledWith("priority.sortOrder", "DESC", "NULLS LAST");
+  });
+});
+
+/**
+ * A customer's "ลบ" is a PERMANENT delete of their own card, but only in the
+ * status the `issue.customer_delete_status` rule names (entry column when no
+ * rule is active). Staff keep the recycle bin. The ownership check closes the
+ * old IDOR where any customer could delete another reporter's entry-column card.
+ */
+describe("IssuesService.remove — customer permanent delete", () => {
+  const customer = { actorId: 2, actorName: "c", actorRole: "customer" };
+
+  it("hard-deletes the caller's own card in an allowed status and cleans related rows", async () => {
+    const ctx = makeService();
+    ctx.issues.findOne.mockResolvedValue(issueRow({ statusId: 1, customerId: 2 }));
+    ctx.issueStatuses.find.mockResolvedValue([{ id: 1 }]);
+
+    await expect(ctx.service.remove(5, customer)).resolves.toEqual({
+      deleted: true,
+      permanent: true,
+    });
+
+    // attachment files are gone before the row cascade, work sessions/log rows
+    // are deleted explicitly, and nothing is written that points at a gone card
+    expect(ctx.attachments.removeAllForIssue).toHaveBeenCalledWith(5);
+    expect(ctx.txDelete).toHaveBeenCalledTimes(3);
+    expect(ctx.notifications.notifyIssueEvent).not.toHaveBeenCalled();
+    expect(ctx.activityLogs.save).not.toHaveBeenCalled();
+    expect(ctx.issues.save).not.toHaveBeenCalled();
+  });
+
+  it("refuses another reporter's card even in the allowed status", async () => {
+    const ctx = makeService();
+    ctx.issues.findOne.mockResolvedValue(issueRow({ statusId: 1, customerId: 99 }));
+    ctx.issueStatuses.find.mockResolvedValue([{ id: 1 }]);
+
+    await expect(ctx.service.remove(5, customer)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(ctx.attachments.removeAllForIssue).not.toHaveBeenCalled();
+    expect(ctx.txDelete).not.toHaveBeenCalled();
+  });
+
+  it("refuses every status except the one configured by the rule", async () => {
+    const ctx = makeService();
+    ctx.rulesEngine.customerDeleteStatuses.mockResolvedValue([7]);
+    ctx.issues.findOne.mockResolvedValue(issueRow({ statusId: 1, customerId: 2 }));
+
+    await expect(ctx.service.remove(5, customer)).rejects.toBeInstanceOf(ForbiddenException);
+
+    ctx.issues.findOne.mockResolvedValue(issueRow({ statusId: 7, customerId: 2 }));
+    await expect(ctx.service.remove(5, customer)).resolves.toEqual({
+      deleted: true,
+      permanent: true,
+    });
+  });
+
+  it("disabled/unconfigured rule falls back to the entry column", async () => {
+    const ctx = makeService();
+    ctx.issueStatuses.find.mockResolvedValue([{ id: 1 }]);
+    ctx.issues.findOne.mockResolvedValue(issueRow({ statusId: 1, customerId: 2 }));
+
+    await expect(ctx.service.remove(5, customer)).resolves.toEqual({
+      deleted: true,
+      permanent: true,
+    });
+  });
+
+  it("staff still soft-delete into the trash", async () => {
+    const ctx = makeService();
+    ctx.issues.findOne.mockResolvedValue(issueRow({ statusId: 9, customerId: 2 }));
+
+    await expect(ctx.service.remove(5, ACTOR)).resolves.toEqual({ deleted: true });
+    expect(ctx.workSessions.stop).toHaveBeenCalledWith(5);
+    expect(ctx.issues.save).toHaveBeenCalledWith(
+      expect.objectContaining({ deletedAt: expect.any(Date) }),
+    );
+    expect(ctx.notifications.notifyIssueEvent).toHaveBeenCalled();
+    expect(ctx.attachments.removeAllForIssue).not.toHaveBeenCalled();
+    expect(ctx.txDelete).not.toHaveBeenCalled();
+  });
+
+  it("move-policy publishes the resolved statuses so the UI agrees with the guard", async () => {
+    const ctx = makeService();
+    ctx.rulesEngine.customerDeleteStatuses.mockResolvedValue([7]);
+    await expect(ctx.service.movePolicy()).resolves.toEqual(
+      expect.objectContaining({ customerDeleteStatusIds: [7] }),
+    );
+
+    ctx.rulesEngine.customerDeleteStatuses.mockResolvedValue([]);
+    ctx.issueStatuses.find.mockResolvedValue([{ id: 1 }]);
+    await expect(ctx.service.movePolicy()).resolves.toEqual(
+      expect.objectContaining({ customerDeleteStatusIds: [1] }),
+    );
   });
 });

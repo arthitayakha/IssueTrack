@@ -30,9 +30,12 @@ import { invalidateAvatar, resizeAvatar, useOwnAvatar } from "@/lib/avatar";
 import { useNotification } from "@/components/notification";
 import {
   appDialogContentSizing,
-  appDialogPaperSx,
-  appDialogSx,
+  appDialogSizingOf,
 } from "@/components/common/dialog-style";
+
+/** สูงกว่ามาตรฐาน (480px) นิดหน่อย — เห็นแถวถัดไปโดยไม่ต้องเลื่อนมาก */
+const PROFILE_DIALOG_HEIGHT = 560;
+const profileDialogSizing = appDialogSizingOf(PROFILE_DIALOG_HEIGHT);
 
 /** Which sub-dialog sits over the popup (password form / e-mail reset / e-mail confirm). */
 type Editor = "password" | "passwordReset" | "emailConfirm" | null;
@@ -604,8 +607,8 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
       open={open}
       onClose={onClose}
       maxWidth={false}
-      PaperProps={{ sx: appDialogPaperSx }}
-      sx={appDialogSx}
+      PaperProps={{ sx: profileDialogSizing.paperSx }}
+      sx={profileDialogSizing.dialogSx}
     >
       <DialogTitle
         sx={{
@@ -621,7 +624,18 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
         </IconButton>
       </DialogTitle>
 
-      <DialogContent dividers sx={{ px: 3, py: 2.5, ...appDialogContentSizing }}>
+      {/* ซ่อนแท่งสกอร์บาร์แต่ยังเลื่อนได้ — pattern เดียวกับ rules wizard / boards */}
+      <DialogContent
+        dividers
+        sx={{
+          px: 3,
+          py: 2.5,
+          ...appDialogContentSizing,
+          scrollbarWidth: "none",
+          msOverflowStyle: "none",
+          "&::-webkit-scrollbar": { display: "none" },
+        }}
+      >
         {/* --- Header: picture + camera badge, the name, a role chip --- */}
         <Box
           sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1, mb: 2.5 }}

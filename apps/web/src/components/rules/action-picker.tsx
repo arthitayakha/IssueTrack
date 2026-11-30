@@ -76,16 +76,6 @@ export default function ActionPicker({
   }
 
   /**
-   * Action card description — the new-card → move-to-status pair reads as the
-   * default-status hint; every other action keeps its standard wording.
-   */
-  function actionDescription(action: { key: string; description: { th: string } }): string {
-    const isDefaultStatusPair =
-      triggerKey === "issue.created" && templateKey === "created_any" && action.key === "issue.move_status";
-    return isDefaultStatusPair ? t("defaultStatusHint") : action.description.th;
-  }
-
-  /**
    * Action card title — reads as "default status" only for the
    * new-card → move-to-status pair; other triggers keep the generic name.
    */
@@ -253,6 +243,10 @@ export default function ActionPicker({
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
+          // เลื่อนได้เหมือนเดิม แต่ไม่โชว์แถบสกอร์บาร์
+          scrollbarWidth: "none",
+          msOverflowStyle: "none",
+          "&::-webkit-scrollbar": { display: "none" },
           pr: 0.5,
         }}
       >
@@ -273,24 +267,39 @@ export default function ActionPicker({
                 "&:hover": { bgcolor: isSelected ? "background.paper" : "action.hover" },
               }}
             >
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.5 }}>
+              {/* แถวเดียวแบบประโยคใน step ① — ไอคอน + ชื่อ + param control
+                  (ไม่โชว์คำอธิบาย ยกเว้นกรณีที่ยังงง: ดูด้านล่าง) */}
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
                 {iconFor(action.key)}
                 <Typography variant="body2" fontWeight={600} sx={{ color: theme.palette.navy.main }}>
                   {actionTitle(action.key, action.label.th)}
                 </Typography>
+                {/* โชว์ param ทุกการ์ดตั้งแต่ยังไม่เลือก (แบบแถว trigger ใน step ①) —
+                    กด dropdown = เลือกการ์ดนั้นทันที แล้วกันไม่ให้ card handler มากดทับ */}
+                {action.configSchema &&
+                  Object.entries(action.configSchema).map(([key, schema]) => (
+                    <Box
+                      key={key}
+                      sx={{ display: "contents" }}
+                      onMouseDown={() => onActionChange(action.key)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onActionChange(action.key);
+                      }}
+                    >
+                      {renderParamControl(key, schema)}
+                    </Box>
+                  ))}
               </Box>
-              <Typography variant="caption" color="text.secondary">
-                {actionDescription(action)}
-              </Typography>
 
-              {isSelected && (
-                <Box sx={{ mt: 1.5 }}>
-                  <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
-                    {action.configSchema &&
-                      Object.entries(action.configSchema).map(([key, schema]) => renderParamControl(key, schema))}
-                  </Box>
-                </Box>
-              )}
+              {/* คำอธิบายคงไว้เฉพาะกรณี "สร้างการ์ดใหม่ → ย้ายไปสถานะ" ซึ่งชื่ออย่างเดียวอาจงง */}
+              {triggerKey === "issue.created" &&
+                templateKey === "created_any" &&
+                action.key === "issue.move_status" && (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+                    {t("defaultStatusHint")}
+                  </Typography>
+                )}
             </Box>
           );
         })}

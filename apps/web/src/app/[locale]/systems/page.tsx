@@ -16,7 +16,6 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import BusinessIcon from "@mui/icons-material/Business";
 import FilterListIcon from "@mui/icons-material/FilterList";
-import HistoryIcon from "@mui/icons-material/History";
 import ScheduleIcon from "@mui/icons-material/Schedule";
 import SearchIcon from "@mui/icons-material/Search";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
@@ -996,8 +995,14 @@ export default function SystemsPage() {
                     {text}
                   </Typography>
                 );
+                // ทั้งแถวคือตัวเปิดป๊อปอัพรายละเอียด (ลูกค้า + แอดมิน) —
+                // ไม่ต้องมีปุ่มไอคอนนาฬิกาในคอลัมน์ "การจัดการ" อีก
                 return (
-                  <DataTableRow key={link.recordId}>
+                  <DataTableRow
+                    key={link.recordId}
+                    onClick={() => openDetailRecord(row)}
+                    sx={{ cursor: "pointer" }}
+                  >
                     <DataTableCell>{app.name}</DataTableCell>
                     {/* คอลัมน์บริษัท = ชื่อเดียว (แถว = 1 คู่ ช่วงล่าสุด) */}
                     <DataTableCell>
@@ -1031,53 +1036,50 @@ export default function SystemsPage() {
                       />
                     </DataTableCell>
                     <DataTableCell align="right">
-                      {/* ปุ่มซื้อชั่วโมง — **เฉพาะแถวคงเหลือ ≤ 0** + `system.update`
-                          (ดู `canBuyHours()`) · ซื้อแล้วคงเหลือ > 0 ปุ่มหายเอง */}
-                      {canBuyHours(row) && (
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="primary"
-                          onClick={() => openBuyRecord(row)}
-                          sx={{ mr: 1, textTransform: "none", whiteSpace: "nowrap" }}
-                        >
-                          {t("buyHours")}
-                        </Button>
-                      )}
-                      {/* ปุ่มต่ออายุ — **เฉพาะช่วงที่หมดอายุแล้ว** และต้องมี
-                          `system.update` (ดู `canRenew()`) · ปุ่ม 🕐 = เปิดป๊อปอัพ
-                          รายละเอียด (ข้อมูลทั่วไป + ประวัติการต่ออายุ) */}
-                      {canRenew(row) && (
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="warning"
-                          onClick={() => openRenewRecord(row)}
-                          sx={{ mr: 1, textTransform: "none", whiteSpace: "nowrap" }}
-                        >
-                          {t("renew")}
-                        </Button>
-                      )}
-                      {/* ยกเลิก/เปิดสัญญา **ไม่มีปุ่มในตาราง** — ย้ายเข้า
-                          ป๊อปอัพรายละเอียดแล้ว (ปุ่มยกเลิกโชว์เฉพาะตอน MA หมด)
-                          ดู `canCancel` ที่ส่งให้ `SystemDetailDialog` */}
-                      <Tooltip title={t("viewDetail")}>
-                        <IconButton
-                          size="small"
-                          onClick={() => openDetailRecord(row)}
-                          aria-label={t("viewDetail")}
-                        >
-                          <HistoryIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      {/* ปุ่มแก้/ลบ = **ของช่วงล่าสุด** (แถวที่โชว์อยู่) — ไม่ส่ง `onToggle` → ไม่มีสวิตช์ (เปิด/ปิดแอปที่แท็บแอปใน /master-data) */}
-                      <AppActions
-                        app={app}
-                        canUpdate={canUpdate}
-                        canDelete={canDelete}
-                        onEdit={() => openEditRecord(row)}
-                        onDelete={() => handleDeleteRecord(row)}
-                      />
+                      {/* กันปุ่มในเซลล์นี้ไม่ให้ฟองขึ้นไปเปิด detail จาก row onClick */}
+                      <Box
+                        component="span"
+                        onClick={(e) => e.stopPropagation()}
+                        sx={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end" }}
+                      >
+                        {/* ปุ่มซื้อชั่วโมง — **เฉพาะแถวคงเหลือ ≤ 0** + `system.update`
+                            (ดู `canBuyHours()`) · ซื้อแล้วคงเหลือ > 0 ปุ่มหายเอง */}
+                        {canBuyHours(row) && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="primary"
+                            onClick={() => openBuyRecord(row)}
+                            sx={{ mr: 1, textTransform: "none", whiteSpace: "nowrap" }}
+                          >
+                            {t("buyHours")}
+                          </Button>
+                        )}
+                        {/* ปุ่มต่ออายุ — **เฉพาะช่วงที่หมดอายุแล้ว** และต้องมี
+                            `system.update` (ดู `canRenew()`) */}
+                        {canRenew(row) && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="warning"
+                            onClick={() => openRenewRecord(row)}
+                            sx={{ mr: 1, textTransform: "none", whiteSpace: "nowrap" }}
+                          >
+                            {t("renew")}
+                          </Button>
+                        )}
+                        {/* ยกเลิก/เปิดสัญญา **ไม่มีปุ่มในตาราง** — ย้ายเข้า
+                            ป๊อปอัพรายละเอียดแล้ว (ปุ่มยกเลิกโชว์เฉพาะตอน MA หมด)
+                            ดู `canCancel` ที่ส่งให้ `SystemDetailDialog` */}
+                        {/* ปุ่มแก้/ลบ = **ของช่วงล่าสุด** (แถวที่โชว์อยู่) — ไม่ส่ง `onToggle` → ไม่มีสวิตช์ (เปิด/ปิดแอปที่แท็บแอปใน /master-data) */}
+                        <AppActions
+                          app={app}
+                          canUpdate={canUpdate}
+                          canDelete={canDelete}
+                          onEdit={() => openEditRecord(row)}
+                          onDelete={() => handleDeleteRecord(row)}
+                        />
+                      </Box>
                     </DataTableCell>
                   </DataTableRow>
                 );

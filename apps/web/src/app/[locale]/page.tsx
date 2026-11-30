@@ -373,6 +373,9 @@ export default function HomePage() {
                   gap: 2.5,
                   gridTemplateColumns: { xs: "1fr", md: "repeat(3, minmax(0, 1fr))" },
                   alignItems: "stretch",
+                  // การ์ดทั้ง 3 มี height:100% อยู่แล้ว — ตรึงความสูงแถวให้เท่ากับ
+                  // ตอนมีข้อมูล (340px) เพื่อไม่ให้ยุบ/ขยับตอนไม่มีข้อมูล
+                  minHeight: { xs: 0, md: 340 },
                 }}
               >
                 <StatusDonut
