@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
@@ -6,6 +6,7 @@ import { App } from "./entities/app.entity";
 import { AppCompany, AppExpiryStage, AppExpiryStatus } from "./entities/app-company.entity";
 import { Company } from "../companies/entities/company.entity";
 import { NotificationsService } from "../notifications/notifications.service";
+import { RulesEngineService } from "../rules/rules-engine.service";
 import { daysBetween, toIsoDate, todayIso } from "../../common/dates";
 
 /** แจ้งเตือน "ใกล้หมดอายุ" เมื่อเหลือไม่เกิน 30 วัน */
@@ -62,6 +63,9 @@ export class AppExpiryService {
     @InjectRepository(Company)
     private readonly companies: Repository<Company>,
     private readonly notifications: NotificationsService,
+    // MA-expiry label sync — optional so the unit tests can build the service
+    // with stubbed repos only; the real app gets it from RulesModule.
+    @Optional() private readonly rulesEngine?: RulesEngineService,
   ) {}
 
   /** `none` / `normal` / `expiring_soon` / `critical` / `expired`. */
@@ -124,6 +128,20 @@ export class AppExpiryService {
     }
 
     if (announce) await this.announce(link, names, announce);
+
+    // ป้าย "MA หมดอายุ" แยกจากชั่วโมง: ติดวันครบกำหนด (daysLeft = 0) และค้าง
+    // ต่อไปจนกว่าจะต่ออายุ (วันเลื่อน) — ซื้อชม. ไม่แตะวันที่จึงไม่ปลดป้าย
+    // fire-and-forget เหมือนกระดิ่ง; ไม่ให้การ sync มาช้า request ของ /systems
+    if (this.rulesEngine) {
+      const left = this.daysLeft(link.expiresAt);
+      if (left != null && left <= 0 && (statusChanged || stageChanged || left === 0)) {
+        void this.rulesEngine
+          .syncMaExpiredLabels({ appId: link.appId, companyId: link.companyId })
+          .catch((error) => {
+            this.logger.warn(`ma-expired label sync failed: ${(error as Error).message}`);
+          });
+      }
+    }
     return statusChanged || announce !== null;
   }
 

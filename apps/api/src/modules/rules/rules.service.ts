@@ -71,12 +71,18 @@ export class RulesService {
 
   /** Backfill the real label after an MA rule is saved or toggled on. */
   private backfillMaLabels(rule: Pick<Rule, "triggerKey" | "actionKey" | "isActive">): void {
-    if (!rule.isActive || rule.triggerKey !== "ma.depleted" || rule.actionKey !== "issue.add_label") {
+    if (!rule.isActive || rule.actionKey !== "issue.add_label") {
       return;
     }
-    void this.engine.ensureMaDepletedLabels().catch((error) => {
-      this.logger.warn(`ma-depleted label backfill failed: ${(error as Error).message}`);
-    });
+    if (rule.triggerKey === "ma.depleted") {
+      void this.engine.ensureMaDepletedLabels().catch((error) => {
+        this.logger.warn(`ma-depleted label backfill failed: ${(error as Error).message}`);
+      });
+    } else if (rule.triggerKey === "ma.expired") {
+      void this.engine.syncMaExpiredLabels().catch((error) => {
+        this.logger.warn(`ma-expired label backfill failed: ${(error as Error).message}`);
+      });
+    }
   }
 
   /**

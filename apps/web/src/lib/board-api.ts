@@ -52,9 +52,10 @@ export interface BoardIssueQuery {
   /** An explicit toolbar range wins over a dashboard drill's window. */
   dateRange: { from: string; to: string };
   cardOrder: "asc" | "desc";
-  /** "สถานะงาน" panel flags — AND-combined, applied server-side. */
+  /** "สถานะงาน" panel flags — OR-combined (union), applied server-side. */
   stale?: boolean;
   maDepleted?: boolean;
+  maExpired?: boolean;
   expiring?: boolean;
 }
 
@@ -184,6 +185,12 @@ export interface BoardIssue {
    * (`null`/ไม่ส่ง = ไม่โชว์ป้าย = fail open)
    */
   maDepletedLabel?: { id: number; name: string; color: string } | null;
+  /**
+   * ป้ายจากกฎ `ma.expired → issue.add_label` — เซิร์ฟเวอร์ส่งเฉพาะตอนคู่แอป×
+   * บริษัทผู้แจ้งหมดอายุ (`daysLeft <= 0`, วันครบกำหนดเป็นต้นไป) · แยกจาก
+   * `maDepletedLabel` (เรื่องชั่วโมง) — ซื้อชม. ไม่ปลดป้ายนี้ มีแต่ต่ออายุ
+   */
+  maExpiredLabel?: { id: number; name: string; color: string } | null;
   /** An active start-timer rule covers this card's status (computed). */
   timerRuleApplies?: boolean;
   /** "Actual fix time" field states: editable now / shown at least once. */
@@ -306,9 +313,10 @@ export interface IssueFetchFilters {
   completedFrom?: string;
   completedTo?: string;
   notDone?: boolean;
-  /** Board filter panel — "สถานะงาน" (AND-combined with notDone). */
+  /** Board filter panel — "สถานะงาน" (OR-combined with each other). */
   stale?: boolean;
   maDepleted?: boolean;
+  maExpired?: boolean;
   expiring?: boolean;
   /** Board/folder hide policy; the table deliberately never sends it. */
   hideStaleDone?: boolean;
@@ -363,6 +371,7 @@ export function buildIssueParams(
   if (filters?.notDone) params.set("notDone", "1");
   if (filters?.stale) params.set("stale", "1");
   if (filters?.maDepleted) params.set("maDepleted", "1");
+  if (filters?.maExpired) params.set("maExpired", "1");
   if (filters?.expiring) params.set("expiring", "1");
   if (filters?.createdFrom) params.set("createdFrom", filters.createdFrom);
   if (filters?.createdTo) params.set("createdTo", filters.createdTo);
@@ -442,6 +451,7 @@ export async function fetchBoardIssues(
     notDone: query.drill.notDone,
     stale: query.stale,
     maDepleted: query.maDepleted,
+    maExpired: query.maExpired,
     expiring: query.expiring,
     createdFrom: query.dateRange.from || query.drill.createdFrom || undefined,
     createdTo: query.dateRange.to || query.drill.createdTo || undefined,
@@ -489,6 +499,7 @@ export async function fetchIssueGroupCounts(
     notDone: query.drill.notDone,
     stale: query.stale,
     maDepleted: query.maDepleted,
+    maExpired: query.maExpired,
     expiring: query.expiring,
     createdFrom: query.dateRange.from || query.drill.createdFrom || undefined,
     createdTo: query.dateRange.to || query.drill.createdTo || undefined,

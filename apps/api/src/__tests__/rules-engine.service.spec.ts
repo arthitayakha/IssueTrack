@@ -1,4 +1,5 @@
 import { RulesEngineService, type EngineTrigger } from "../modules/rules/rules-engine.service";
+import { todayIso } from "../common/dates";
 
 /**
  * The engine is the one piece that silently changes data on behalf of a user,
@@ -1261,5 +1262,138 @@ describe("RulesEngineService.ensureMaDepletedLabels — the label becomes real o
 
     appCompanies.find.mockRejectedValue(new Error("db down"));
     await expect(engine.ensureMaDepletedLabels()).resolves.toBeUndefined();
+  });
+});
+
+describe("MA labels — hours depleted vs contract expired are SEPARATE", () => {
+  const labelEntity = { id: 9, name: "MA หมดอายุ", color: "red" };
+  const inDays = (n: number): string => {
+    const base = Date.parse(`${todayIso()}T00:00:00Z`) + n * 86_400_000;
+    return new Date(base).toISOString().slice(0, 10);
+  };
+
+  function ready(triggerKey: "ma.depleted" | "ma.expired") {
+    const stubs = makeEngine();
+    stubs.rules.findOne.mockResolvedValue(
+      rule({ triggerKey, actionKey: "issue.add_label", actionConfig: { label: 9 } }),
+    );
+    stubs.labels.findOne.mockResolvedValue(labelEntity);
+    return stubs;
+  }
+
+  it("maExpiredLabel reads the ACTIVE ma.expired rule (not ma.depleted)", async () => {
+    const { engine, rules } = ready("ma.expired");
+    expect(await engine.maExpiredLabel()).toEqual(labelEntity);
+    expect(rules.findOne).toHaveBeenCalledWith({
+      where: { triggerKey: "ma.expired", actionKey: "issue.add_label", isActive: true },
+      order: { id: "ASC" },
+    });
+  });
+
+  it("a bug card loses the depleted label; clearing the task type puts it back", async () => {
+    const { engine, issues, appCompanies } = ready("ma.depleted");
+    appCompanies.find.mockResolvedValue([
+      {
+        id: 1,
+        appId: 7,
+        companyId: 3,
+        maNotifiedAt: new Date(),
+        cancelledAt: null,
+      },
+    ]);
+    const card: {
+      id: number;
+      appId: number;
+      labelId: number | null;
+      labels: Array<typeof labelEntity>;
+      customer: { companyId: number };
+      taskType: string | null;
+    } = {
+      id: 42,
+      appId: 7,
+      labelId: 9,
+      labels: [labelEntity],
+      customer: { companyId: 3 },
+      taskType: "bug",
+    };
+    issues.find.mockResolvedValue([card]);
+    await engine.ensureMaDepletedLabels();
+    expect(card).toMatchObject({ labels: [], labelId: null });
+
+    card.taskType = null;
+    await engine.ensureMaDepletedLabels();
+    expect(card).toMatchObject({ labels: [labelEntity], labelId: 9 });
+  });
+
+  it("syncMaDepletedLabel attaches on a cleared type, detaches on a bug", async () => {
+    const { engine, issues, appCompanies } = ready("ma.depleted");
+    appCompanies.find.mockResolvedValue([
+      { id: 1, appId: 7, companyId: 3, maNotifiedAt: new Date(), cancelledAt: null },
+    ]);
+    const cleared = {
+      id: 42,
+      appId: 7,
+      labelId: null,
+      labels: [],
+      customer: { companyId: 3 },
+      taskType: null,
+      deletedAt: null,
+    };
+    issues.findOne.mockResolvedValue(cleared);
+    await engine.syncMaDepletedLabel(42);
+    expect(cleared).toMatchObject({ labels: [labelEntity], labelId: 9 });
+
+    const bug = { ...cleared, labels: [labelEntity], labelId: 9, taskType: "bug" };
+    issues.findOne.mockResolvedValue(bug);
+    await engine.syncMaDepletedLabel(42);
+    expect(bug).toMatchObject({ labels: [], labelId: null });
+  });
+
+  it("the expiry label appears ON the due date and stays past it — buying hours cannot clear it", async () => {
+    const { engine, issues, appCompanies } = ready("ma.expired");
+    appCompanies.find.mockResolvedValue([
+      { id: 1, appId: 7, companyId: 3, expiresAt: inDays(0), cancelledAt: null },
+    ]);
+    const card: {
+      id: number;
+      appId: number;
+      labelId: number | null;
+      labels: Array<typeof labelEntity>;
+      customer: { companyId: number };
+    } = {
+      id: 42,
+      appId: 7,
+      labelId: null,
+      labels: [],
+      customer: { companyId: 3 },
+    };
+    issues.find.mockResolvedValue([card]);
+    await engine.syncMaExpiredLabels({ appId: 7, companyId: 3 });
+    expect(card).toMatchObject({ labels: [labelEntity], labelId: 9 });
+
+    // a purchase copies the same dates → a new row, still expired → label stays
+    appCompanies.find.mockResolvedValue([
+      { id: 2, appId: 7, companyId: 3, expiresAt: inDays(0), cancelledAt: null, kind: "buy" },
+    ]);
+    card.labels = [labelEntity];
+    await engine.syncMaExpiredLabels({ appId: 7, companyId: 3 });
+    expect(card.labels).toEqual([labelEntity]);
+  });
+
+  it("a renewal (future date) removes the expiry label", async () => {
+    const { engine, issues, appCompanies } = ready("ma.expired");
+    appCompanies.find.mockResolvedValue([
+      { id: 3, appId: 7, companyId: 3, expiresAt: inDays(30), cancelledAt: null },
+    ]);
+    const card = {
+      id: 42,
+      appId: 7,
+      labelId: 9,
+      labels: [labelEntity],
+      customer: { companyId: 3 },
+    };
+    issues.find.mockResolvedValue([card]);
+    await engine.syncMaExpiredLabels({ appId: 7, companyId: 3 });
+    expect(card).toMatchObject({ labels: [], labelId: null });
   });
 });

@@ -14,6 +14,7 @@ import { ActivityLog } from "../activity-logs/entities/activity-log.entity";
 import { WorkSession } from "../work-sessions/entities/work-session.entity";
 import { AppCompany } from "../apps/entities/app-company.entity";
 import { NotificationsService } from "../notifications/notifications.service";
+import { daysBetween, toIsoDate, todayIso } from "../../common/dates";
 import { Rule } from "./entities/rule.entity";
 
 /** Triggers the engine listens for — one per hook placed in the services. */
@@ -25,7 +26,8 @@ export type EngineTrigger =
   | "issue.assigned"
   | "work_session.started"
   | "work_session.stopped"
-  | "ma.depleted";
+  | "ma.depleted"
+  | "ma.expired";
 
 /** What an action did — `reason` explains a skip and is stored on the run. */
 interface ActionResult {
@@ -203,6 +205,23 @@ export class RulesEngineService {
     return (await this.statusGates(statusIds)).timer;
   }
 
+  /** The label an active `ma.* → issue.add_label` rule names (fail-open). */
+  private async activeMaLabel(triggerKey: "ma.depleted" | "ma.expired"): Promise<Label | null> {
+    try {
+      const rule = await this.rules.findOne({
+        where: { triggerKey, actionKey: "issue.add_label", isActive: true },
+        order: { id: "ASC" },
+      });
+      if (!rule) return null;
+      const labelId = Number(rule.actionConfig?.label);
+      if (!Number.isFinite(labelId)) return null;
+      return await this.labels.findOne({ where: { id: labelId } });
+    } catch (error) {
+      this.logger.warn(`${triggerKey} label lookup failed: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
   /**
    * The label an active `ma.depleted → issue.add_label` rule names — the
    * single source of truth for which master-data label means "MA หมด" on a
@@ -212,43 +231,81 @@ export class RulesEngineService {
    * error → `null` (the board simply draws no chip).
    */
   async maDepletedLabel(): Promise<{ id: number; name: string; color: string } | null> {
+    const label = await this.activeMaLabel("ma.depleted");
+    return label ? { id: label.id, name: label.name, color: label.color } : null;
+  }
+
+  /** Same contract as `maDepletedLabel`, for the separate expiry rule. */
+  async maExpiredLabel(): Promise<{ id: number; name: string; color: string } | null> {
+    const label = await this.activeMaLabel("ma.expired");
+    return label ? { id: label.id, name: label.name, color: label.color } : null;
+  }
+
+  /** Attach/detach one label on one already-loaded card, idempotently. */
+  private async setCardLabel(issue: Issue, label: Label, attach: boolean): Promise<void> {
+    const current = issue.labels ?? [];
+    const has = current.some((l) => l.id === label.id);
+    if (attach === has) return;
+    if (attach) {
+      issue.labels = [...current, label];
+      if (issue.labelId == null) issue.labelId = label.id;
+    } else {
+      issue.labels = current.filter((l) => l.id !== label.id);
+      if (issue.labelId === label.id) issue.labelId = null;
+    }
+    await this.issues.save(issue);
+  }
+
+  /** Latest (non-cancelled) row of a pair, or null — the pair's current state. */
+  private async latestPair(
+    appId: number,
+    companyId: number,
+  ): Promise<AppCompany | null> {
+    const rows = await this.appCompanies.find({
+      where: { appId, companyId },
+      order: { id: "DESC" },
+    });
+    return rows.find((row) => row.cancelledAt == null) ?? null;
+  }
+
+  /**
+   * Sync the "MA hours depleted" label on ONE card — called when its task type
+   * changes. The card carries the label while its pair is latched as depleted
+   * **and the card is not a bug**: clearing the task type (NULL) puts it back,
+   * switching to a bug takes it off. Never throws into an edit request.
+   */
+  async syncMaDepletedLabel(issueId: number): Promise<void> {
     try {
-      const rule = await this.rules.findOne({
-        where: { triggerKey: "ma.depleted", actionKey: "issue.add_label", isActive: true },
-        order: { id: "ASC" },
+      const label = await this.activeMaLabel("ma.depleted");
+      if (!label) return;
+      const issue = await this.issues.findOne({
+        where: { id: issueId },
+        relations: ["labels", "customer"],
       });
-      if (!rule) return null;
-      const labelId = Number(rule.actionConfig?.label);
-      if (!Number.isFinite(labelId)) return null;
-      const label = await this.labels.findOne({ where: { id: labelId } });
-      if (!label) return null;
-      return { id: label.id, name: label.name, color: label.color };
+      if (!issue || issue.deletedAt != null) return;
+      let attach = false;
+      if (issue.appId != null && issue.customer?.companyId != null && issue.taskType !== "bug") {
+        const pair = await this.latestPair(issue.appId, issue.customer.companyId);
+        attach = pair != null && pair.maNotifiedAt != null;
+      }
+      await this.setCardLabel(issue, label, attach);
     } catch (error) {
-      this.logger.warn(`ma-depleted label lookup failed: ${(error as Error).message}`);
-      return null;
+      this.logger.warn(`ma-depleted label sync failed: ${(error as Error).message}`);
     }
   }
 
   /**
-   * Really ATTACH the rule's label to every live card of every pair whose MA
-   * is exhausted — the card chip alone is derived state, but the detail popup
-   * and the label picker read the actual `issue_labels` rows. Called when MA
-   * runs out (one pair) and when an `ma.depleted → add_label` rule is saved or
-   * enabled (all pairs, so cards that were already depleted get tagged too).
-   *
-   * Idempotent (skips cards that already have it), writes BOTH the relation
-   * and the legacy `label_id` when empty, and never throws — a hiccup here
-   * must not break a time entry or a rule save. Fail-open: no rule/label/pair
-   * → nothing to do.
+   * Attach/detach the "MA hours depleted" label on every live card of every
+   * pair — called when MA runs out (one pair) and when the rule is saved or
+   * enabled (all pairs). Bug cards are excluded; a pair that is no longer
+   * latched loses the label. Idempotent and fail-open, never throws.
    */
   async ensureMaDepletedLabels(filter?: {
     appId: number;
     companyId: number;
   }): Promise<void> {
     try {
-      const chosen = await this.maDepletedLabel();
-      if (!chosen) return;
-      const label = await this.labels.findOne({ where: { id: chosen.id } });
+      const label = await this.activeMaLabel("ma.depleted");
       if (!label) return;
 
       const links = await this.appCompanies.find(
@@ -256,14 +313,14 @@ export class RulesEngineService {
       );
       const latest = new Map<string, AppCompany>();
       for (const row of links) {
-        if (row.cancelledAt != null || row.maNotifiedAt == null) continue;
+        if (row.cancelledAt != null) continue;
         const key = `${row.appId}:${row.companyId}`;
         const prev = latest.get(key);
         if (!prev || row.id > prev.id) latest.set(key, row);
       }
-      if (latest.size === 0) return;
 
       for (const link of latest.values()) {
+        const depleted = link.maNotifiedAt != null;
         const issues = await this.issues.find({
           where: { appId: link.appId, deletedAt: IsNull() },
           relations: ["labels", "customer"],
@@ -271,15 +328,75 @@ export class RulesEngineService {
         for (const issue of issues) {
           // a card belongs to ONE reporter company — don't tag the whole app
           if (issue.customer?.companyId !== link.companyId) continue;
-          const current = issue.labels ?? [];
-          if (current.some((l) => l.id === label.id)) continue;
-          issue.labels = [...current, label];
-          if (issue.labelId == null) issue.labelId = label.id;
-          await this.issues.save(issue);
+          await this.setCardLabel(issue, label, depleted && issue.taskType !== "bug");
+        }
+      }
+      // a filtered pair can be gone entirely (holder deleted) — clear its cards
+      if (filter && !latest.has(`${filter.appId}:${filter.companyId}`)) {
+        const issues = await this.issues.find({
+          where: { appId: filter.appId, deletedAt: IsNull() },
+          relations: ["labels", "customer"],
+        });
+        for (const issue of issues) {
+          if (issue.customer?.companyId !== filter.companyId) continue;
+          await this.setCardLabel(issue, label, false);
         }
       }
     } catch (error) {
-      this.logger.warn(`ma-depleted label attach failed: ${(error as Error).message}`);
+      this.logger.warn(`ma-depleted label sync failed: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Sync the "MA contract expired" label — SEPARATE from hours: it appears on
+   * the expiry day (`daysLeft <= 0`) and stays until a RENEWAL moves the date;
+   * buying hours copies the same dates and therefore cannot clear it. Called
+   * from the expiry sweep/reconcile and from the contract writes. Idempotent,
+   * fail-open, never throws.
+   */
+  async syncMaExpiredLabels(filter?: {
+    appId: number;
+    companyId: number;
+  }): Promise<void> {
+    try {
+      const label = await this.activeMaLabel("ma.expired");
+      if (!label) return;
+
+      const links = await this.appCompanies.find(
+        filter ? { where: { appId: filter.appId, companyId: filter.companyId } } : {},
+      );
+      const latest = new Map<string, AppCompany>();
+      for (const row of links) {
+        if (row.cancelledAt != null) continue;
+        const key = `${row.appId}:${row.companyId}`;
+        const prev = latest.get(key);
+        if (!prev || row.id > prev.id) latest.set(key, row);
+      }
+
+      for (const link of latest.values()) {
+        const left = link.expiresAt ? daysBetween(todayIso(), toIsoDate(link.expiresAt)) : null;
+        const expired = left != null && left <= 0;
+        const issues = await this.issues.find({
+          where: { appId: link.appId, deletedAt: IsNull() },
+          relations: ["labels", "customer"],
+        });
+        for (const issue of issues) {
+          if (issue.customer?.companyId !== link.companyId) continue;
+          await this.setCardLabel(issue, label, expired);
+        }
+      }
+      if (filter && !latest.has(`${filter.appId}:${filter.companyId}`)) {
+        const issues = await this.issues.find({
+          where: { appId: filter.appId, deletedAt: IsNull() },
+          relations: ["labels", "customer"],
+        });
+        for (const issue of issues) {
+          if (issue.customer?.companyId !== filter.companyId) continue;
+          await this.setCardLabel(issue, label, false);
+        }
+      }
+    } catch (error) {
+      this.logger.warn(`ma-expired label sync failed: ${(error as Error).message}`);
     }
   }
 

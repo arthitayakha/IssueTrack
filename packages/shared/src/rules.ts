@@ -156,9 +156,10 @@ export const RULE_TRIGGER_CATEGORIES: RuleTriggerCategoryDef[] = [
   { key: "timing", label: { th: "จับเวลา", en: "Time Tracking" } },
   // display policies — "when the board lists cards", never fired as an event
   { key: "board_policy", label: { th: "บอร์ด", en: "Board" } },
-  // MA exhaustion is charged outside the card lifecycle: the bell fires it
-  // after a time entry, so a rule can tag the card with a master-data label.
-  { key: "ma", label: { th: "MA & สัญญา", en: "MA & Contracts" } },
+  // MA hours running out is charged outside the card lifecycle: the bell fires
+  // it after a time entry. Contract expiry is a separate signal — neither one
+  // stands for the other, and each has its own rule + master-data label.
+  { key: "ma", label: { th: "ชั่วโมง MA", en: "MA Hours" } },
 ];
 
 export const RULE_TRIGGERS: RuleTriggerDef[] = [
@@ -173,12 +174,32 @@ export const RULE_TRIGGERS: RuleTriggerDef[] = [
     key: "ma.depleted",
     category: "ma",
     phase: "mvp",
-    label: { th: "MA หมดแล้ว", en: "MA exhausted" },
+    label: { th: "ชั่วโมง MA หมดแล้ว", en: "MA hours exhausted" },
     fields: [],
     templates: [
       {
         key: "ma_depleted_any",
-        text: { th: "เมื่อ MA ของสัญญาหมด", en: "When the contract's MA runs out" },
+        text: { th: "เมื่อชั่วโมง MA หมด", en: "When MA hours run out" },
+        slots: [],
+      },
+    ],
+  },
+  /**
+   * Contract expiry, kept SEPARATE from `ma.depleted`: buying hours never
+   * changes the due date, so it cannot clear this label — only a renewal can.
+   * Fired once when a pair reaches its expiry day; the label stays until a
+   * renewal pushes the date forward (a policy read at query time as well).
+   */
+  {
+    key: "ma.expired",
+    category: "ma",
+    phase: "mvp",
+    label: { th: "MA หมดอายุ", en: "MA contract expired" },
+    fields: [],
+    templates: [
+      {
+        key: "ma_expired_any",
+        text: { th: "เมื่อสัญญา MA หมดอายุ", en: "When the MA contract expires" },
         slots: [],
       },
     ],
@@ -729,6 +750,7 @@ export const RULE_ACTION_RECOMMENDATIONS: Record<string, string[]> = {
   // the whole point of the trigger: tag the card with the label the admin
   // picked in master data (no label name/id is baked into code)
   "ma.depleted": ["issue.add_label"],
+  "ma.expired": ["issue.add_label"],
 };
 
 export function getRecommendedActions(triggerKey: string | null): string[] {

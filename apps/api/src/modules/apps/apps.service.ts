@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { In, IsNull, Repository } from "typeorm";
@@ -17,6 +18,7 @@ import { addYearsIso, daysBetween, isIsoDate, toIsoDate, todayIso } from "../../
 import { paginateTotal, PaginationParams } from "../../common/pagination";
 import { ViewerScope } from "./viewer-scope";
 import { NotificationsService } from "../notifications/notifications.service";
+import { RulesEngineService } from "../rules/rules-engine.service";
 
 /**
  * 1 รายการข้อมูลที่ฟอร์มส่งมา — **เพิ่มแถวเดียวหรือแก้แถวเดียว** ไม่ใช่ส่ง list
@@ -109,7 +111,23 @@ export class AppsService {
     private readonly expiry: AppExpiryService,
     private readonly maUsage: MaUsageService,
     private readonly notifications: NotificationsService,
+    // MA label sync after contract writes — optional so unit tests can build
+    // the service with stub repos only (real app gets it from RulesModule).
+    @Optional() private readonly rulesEngine?: RulesEngineService,
   ) {}
+
+  /** Sync both MA labels of a pair after a contract write (never throws). */
+  private syncMaLabels(appId: number, companyId: number): void {
+    if (!this.rulesEngine) return;
+    void Promise.all([
+      this.rulesEngine
+        .syncMaExpiredLabels({ appId, companyId })
+        .catch((error) => this.logger.warn(`ma-expired label sync failed: ${String(error)}`)),
+      this.rulesEngine
+        .ensureMaDepletedLabels({ appId, companyId })
+        .catch((error) => this.logger.warn(`ma-depleted label sync failed: ${String(error)}`)),
+    ]);
+  }
 
   /**
    * ต่ออายุ/ซื้อชม. สำเร็จ → แถวแจ้งเตือนในกล่องเข้าของลูกค้าบริษัทนั้น +
@@ -500,6 +518,9 @@ export class AppsService {
       if (raised) row.maNotifiedAt = null;
     }
     await this.appCompanies.save(row);
+    if (data.expiresAt !== undefined || data.maHours !== undefined) {
+      this.syncMaLabels(appId, row.companyId);
+    }
     return this.appPayload(app);
   }
 
@@ -524,6 +545,7 @@ export class AppsService {
       appId,
       companyId: row.companyId,
     });
+    this.syncMaLabels(appId, row.companyId);
     return { deleted: true, deletedRows: result.affected ?? 0 };
   }
 
@@ -586,6 +608,7 @@ export class AppsService {
     }
 
     await this.appCompanies.delete({ id: recordId });
+    this.syncMaLabels(appId, row.companyId);
     return this.appPayload(app);
   }
 
@@ -709,6 +732,8 @@ export class AppsService {
       "app_renewed",
       `MA ${maHours} ชม.`,
     );
+    // ต่ออายุ = วันเลื่อน → ปลดป้าย "MA หมดอายุ" และป้าย "ชั่วโมง MA หมด"
+    this.syncMaLabels(appId, source.companyId);
     return this.appPayload(app);
   }
 
@@ -775,6 +800,9 @@ export class AppsService {
       "app_hours_purchased",
       `+${hours} ชม. (รวม ${hours + (carriedHours ?? 0)} ชม.)`,
     );
+    // ซื้อชม. = แถวใหม่ latch ยังไม่ถูกแจ้ง → ป้าย "ชั่วโมง MA หมด" หาย
+    // แต่**วันที่ไม่เปลี่ยน** → ป้าย "MA หมดอายุ" ยังอยู่ (แยกจากกันโดยเจตนา)
+    this.syncMaLabels(appId, source.companyId);
     return this.appPayload(app);
   }
 

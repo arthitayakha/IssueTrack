@@ -63,6 +63,9 @@ export interface MaDepletedLabel {
   color: string;
 }
 
+/** The master-data label an active `ma.expired` rule chose (contract expiry). */
+export type MaExpiredLabel = MaDepletedLabel;
+
 /** Work-session aggregates attached per page by `?withTimeline=1`. */
 interface WorkTimeline {
   workStartedAt: string | null;
@@ -150,12 +153,15 @@ export interface FindAllFilters {
   /**
    * Board filter panel — "สถานะงาน". Each flag mirrors the EXACT predicate
    * that draws that signal on a card, so a filtered list never disagrees with
-   * the badges on screen. All four are AND-combined by the panel.
+   * the badges on screen. Tick several → OR (the UNION of the signals), not
+   * AND: a stale card OR an MA-depleted card OR a contract-expired card …
    */
   /** Amber "ค้าง N วัน" badge — active `issue.notify_stale` rules + the sitting clock. */
   stale?: boolean;
-  /** The "MA หมดอายุ" chip — depleted pair latch AND an active label rule. */
+  /** "ชั่วโมง MA หมด" — depleted pair latch AND an active label rule. */
   maDepleted?: boolean;
+  /** "MA หมดอายุ" — the pair's latest due date has been reached (`daysLeft <= 0`). */
+  maExpired?: boolean;
   /** Red 1–7-day contract border — the pair's latest period, excluding done cards. */
   expiring?: boolean;
   createdFrom?: string;
@@ -406,87 +412,106 @@ private async buildFindAllQuery(
     }
 
     /**
-     * "สถานะงาน" filters — the board panel's four checkboxes. They are applied
-     * here (not in the browser) because columns page 20 cards at a time and
-     * `/issues/counts` reuses this very builder: a client-only filter would
-     * reshuffle on "load more" and leave the header counts wrong.
+     * "สถานะงาน" filters — the board panel's checkboxes. Applied here (not in
+     * the browser) because columns page 20 cards at a time and `/issues/counts`
+     * reuses this builder. Ticking several is an **OR / union**, never an AND:
+     * a card matching ANY selected signal shows up. All clauses are collected
+     * and joined into ONE `andWhere(... OR ...)`, so a pair-state lookup can
+     * contribute an `issue.id IN (...)` alongside the stale SQL condition.
      */
-    if (filters.stale) {
-      const rules = await this.rulesEngine.staleRules();
-      // No active rule means nothing can be stale. A positive filter must not
-      // silently fall back to "everything" the way the hide policy does.
-      if (rules.length === 0) {
-        qb.andWhere("1 = 0");
-      } else {
-        const params: Record<string, unknown> = {};
-        const clauses = rules.map((rule, i) => {
-          params[`staleStatus${i}`] = rule.statusId;
-          params[`staleCutoff${i}`] = new Date(Date.now() - rule.days * 86_400_000);
-          return (
-            `(issue.status_id = :staleStatus${i} ` +
-            `AND issue.status_changed_at IS NOT NULL ` +
-            `AND issue.status_changed_at <= :staleCutoff${i})`
-          );
-        });
-        qb.andWhere(`(${clauses.join(" OR ")})`, params);
-      }
-    }
+    if (filters.stale || filters.maDepleted || filters.maExpired || filters.expiring) {
+      const orClauses: Array<{ sql: string; params: Record<string, unknown> }> = [];
 
-    if (filters.maDepleted || filters.expiring) {
-      /**
-       * Both flags live on the app×reporter-company pair and are computed by
-       * AppsService AFTER paging (that is what feeds the card badges). To keep
-       * one source of truth, resolve the candidate rows with every other filter
-       * already applied, ask AppsService for the pair states, then narrow the
-       * query to the matching ids. One extra lean query per filtered list —
-       * no duplicated expiry/depletion logic in SQL.
-       */
-      const candidates = await qb
-        .clone()
-        .select("issue.id", "id")
-        .addSelect("issue.app_id", "appId")
-        .addSelect("issue.status_id", "statusId")
-        .addSelect("customer.company_id", "companyId")
-        .leftJoin("issue.customer", "customer")
-        .getRawMany<{
-          id: number;
-          appId: number | null;
-          statusId: number | null;
-          companyId: number | null;
-        }>();
-      const pairs = candidates.map((row) => ({
-        appId: row.appId,
-        companyId: row.companyId,
-      }));
-      const [depleted, depletedLabel, daysLeft] = await Promise.all([
-        filters.maDepleted
-          ? this.apps.maDepletedPairs(pairs).catch(() => new Set<string>())
-          : Promise.resolve(new Set<string>()),
-        filters.maDepleted
-          ? this.rulesEngine.maDepletedLabel().catch(() => null)
-          : Promise.resolve(null),
-        filters.expiring
-          ? this.apps.daysLeftForPairs(pairs).catch(() => new Map<string, number>())
-          : Promise.resolve(new Map<string, number>()),
-      ]);
-      const matchingIds = candidates
-        .filter((row) => {
-          const key = `${row.appId}:${row.companyId}`;
-          if (filters.maDepleted && (!depletedLabel || !depleted.has(key))) return false;
-          if (
-            filters.expiring &&
-            (row.statusId === DONE_STATUS_ID ||
-              ![1, 2, 3, 4, 5, 6, 7].includes(daysLeft.get(key) ?? 0))
-          ) {
-            return false;
-          }
-          return true;
-        })
-        .map((row) => Number(row.id));
-      // `IN ()` is invalid SQL — an empty match set must match no rows at all.
-      qb.andWhere("issue.id IN (:...matchingIds)", {
-        matchingIds: matchingIds.length > 0 ? matchingIds : [-1],
-      });
+      if (filters.stale) {
+        const rules = await this.rulesEngine.staleRules();
+        // No active rule = this signal contributes nothing. A positive filter
+        // must not silently fall back to "everything" the way the hide policy
+        // does — `1 = 0` OR'd with the other selected signals is exactly that.
+        if (rules.length === 0) {
+          orClauses.push({ sql: "1 = 0", params: {} });
+        } else {
+          const params: Record<string, unknown> = {};
+          const clauses = rules.map((rule, i) => {
+            params[`staleStatus${i}`] = rule.statusId;
+            params[`staleCutoff${i}`] = new Date(Date.now() - rule.days * 86_400_000);
+            return (
+              `(issue.status_id = :staleStatus${i} ` +
+              `AND issue.status_changed_at IS NOT NULL ` +
+              `AND issue.status_changed_at <= :staleCutoff${i})`
+            );
+          });
+          orClauses.push({ sql: `(${clauses.join(" OR ")})`, params });
+        }
+      }
+
+      if (filters.maDepleted || filters.maExpired || filters.expiring) {
+        /**
+         * Pair signals live on the app×reporter-company pair and are computed
+         * by AppsService AFTER paging (that is what feeds the card badges). To
+         * keep one source of truth, collect candidate rows with every OTHER
+         * filter already applied, ask AppsService for the pair states, then
+         * narrow by id. One lean query per filtered list — no duplicated
+         * expiry/depletion logic in SQL.
+         */
+        const candidates = await qb
+          .clone()
+          .select("issue.id", "id")
+          .addSelect("issue.app_id", "appId")
+          .addSelect("issue.status_id", "statusId")
+          .addSelect("customer.company_id", "companyId")
+          .leftJoin("issue.customer", "customer")
+          .getRawMany<{
+            id: number;
+            appId: number | null;
+            statusId: number | null;
+            companyId: number | null;
+          }>();
+        const pairs = candidates.map((row) => ({
+          appId: row.appId,
+          companyId: row.companyId,
+        }));
+        const [depleted, depletedLabel, daysLeft] = await Promise.all([
+          filters.maDepleted
+            ? this.apps.maDepletedPairs(pairs).catch(() => new Set<string>())
+            : Promise.resolve(new Set<string>()),
+          filters.maDepleted
+            ? this.rulesEngine.maDepletedLabel().catch(() => null)
+            : Promise.resolve(null),
+          filters.maExpired || filters.expiring
+            ? this.apps.daysLeftForPairs(pairs).catch(() => new Map<string, number>())
+            : Promise.resolve(new Map<string, number>()),
+        ]);
+        const matchingIds = candidates
+          .filter((row) => {
+            const key = `${row.appId}:${row.companyId}`;
+            const left = daysLeft.get(key);
+            // "ชั่วโมง MA หมด" still needs the latch AND a live label rule —
+            // the same two things that draw the chip on the card.
+            const depletedHit =
+              filters.maDepleted && depletedLabel != null && depleted.has(key);
+            // "MA หมดอายุ" is JUST the due date (the rule only draws a label):
+            // the expiry day itself counts as expired (`isPeriodExpired` too).
+            const expiredHit = filters.maExpired && left != null && left <= 0;
+            // "ใกล้หมดอายุ (1–7 วัน)" — done cards never carry the red border.
+            const expiringHit =
+              filters.expiring &&
+              row.statusId !== DONE_STATUS_ID &&
+              left != null &&
+              left >= 1 &&
+              left <= 7;
+            return depletedHit || expiredHit || expiringHit;
+          })
+          .map((row) => Number(row.id));
+        // `IN ()` is invalid SQL — an empty match set must match no rows at all.
+        orClauses.push({
+          sql: "issue.id IN (:...matchingIds)",
+          params: { matchingIds: matchingIds.length > 0 ? matchingIds : [-1] },
+        });
+      }
+
+      const params: Record<string, unknown> = {};
+      for (const clause of orClauses) Object.assign(params, clause.params);
+      qb.andWhere(`(${orClauses.map((c) => c.sql).join(" OR ")})`, params);
     }
 
     // report date range — both bounds are yyyy-mm-dd (validated above)
@@ -633,9 +658,10 @@ private async buildFindAllQuery(
       appId: i.appId,
       companyId: i.customer?.companyId ?? null,
     }));
-    const [maDepletedPairs, maDepletedLabel] = await Promise.all([
+    const [maDepletedPairs, maDepletedLabel, maExpiredLabel] = await Promise.all([
       this.apps.maDepletedPairs(pairs).catch(() => new Set<string>()),
       this.rulesEngine.maDepletedLabel().catch(() => null),
+      this.rulesEngine.maExpiredLabel().catch(() => null),
     ]);
     const rows = await Promise.all(
       issues.map((i, idx) =>
@@ -646,6 +672,7 @@ private async buildFindAllQuery(
           maExpiredFlags[idx],
           daysLeftByPair.get(`${i.appId}:${i.customer?.companyId}`),
           maDepletedPairs.has(`${i.appId}:${i.customer?.companyId}`) ? maDepletedLabel : null,
+          maExpiredFlags[idx] ? maExpiredLabel : null,
         ),
       ),
     );
@@ -1119,6 +1146,13 @@ private async buildFindAllQuery(
         ...engineCtx,
         newValue: updates.categoryId ?? null,
         oldValue: previous.categoryId,
+      });
+    }
+    if (changes.includes("taskType")) {
+      // "ชั่วโมง MA หมด" ป้ายขึ้น/ลงตามประเภทงาน: เป็นบั๊ก = หาย,
+      // ล้างค่า (NULL) = ขึ้นกลับ (ถ้าคู่ยังหมดอยู่) — fire-and-forget
+      void this.rulesEngine.syncMaDepletedLabel(id).catch((error) => {
+        this.logger.warn(`ma-depleted label sync after task type change failed: ${String(error)}`);
       });
     }
     const fresh = await this.issues.findOne({
@@ -1799,6 +1833,11 @@ private async buildFindAllQuery(
      * เส้นที่ไม่คำนวณ (write) → ไม่เปิดเผยฟิลด์; `null` = คำนวณแล้วไม่มีป้าย
      */
     maDepletedLabel?: MaDepletedLabel | null,
+    /**
+     * ป้ายที่กฎ `ma.expired → issue.add_label` เลือกไว้ — ส่งเฉพาะตอนคู่ของ
+     * การ์ดหมดอายุ (`daysLeft <= 0`) และกฎ active อยู่ (แยกจากชั่วโมง MA หมด)
+     */
+    maExpiredLabel?: MaExpiredLabel | null,
   ) {
     const statusId = issue.statusId ?? null;
     // a card with no status can never be covered (and costs no rules query)
@@ -1858,6 +1897,7 @@ private async buildFindAllQuery(
       ...(maExpired === undefined ? {} : { maExpired }),
       ...(contractDaysLeft === undefined ? {} : { contractDaysLeft }),
       ...(maDepletedLabel === undefined ? {} : { maDepletedLabel }),
+      ...(maExpiredLabel === undefined ? {} : { maExpiredLabel }),
       labelId: issue.labelId,
       labelIds: (issue.labels ?? []).map((l) => l.id).sort((a, b) => a - b),
       labelName: issue.labels?.[0]?.name ?? issue.label?.name ?? null,

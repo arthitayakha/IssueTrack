@@ -118,6 +118,7 @@ import LinkIcon from "@mui/icons-material/Link";
 import FlagIcon from "@mui/icons-material/Flag";
 import LabelIcon from "@mui/icons-material/Label";
 import AccessTimeIcon from "@mui/icons-material/AccessTime";
+import EventBusyIcon from "@mui/icons-material/EventBusy";
 import TimerOutlinedIcon from "@mui/icons-material/TimerOutlined";
 import SwapVertIcon from "@mui/icons-material/SwapVert";
 import { useTranslations } from "next-intl";
@@ -704,9 +705,13 @@ function expiringDaysFor(issue: BoardIssue): number | null {
  * การ์ดที่อยู่ใน เสร็จสิ้น ไม่โชว์ป้าย MA หมดอายุ (ทั้งแถบสี/ข้อความและขอบ)
  * — ย้ายกลับออกจากคอลัมน์นี้ป้ายจะกลับมาทันทีโดยไม่ต้องแก้ข้อมูลใน DB
  */
-function visibleMaLabel(issue: BoardIssue) {
-  if (issue.statusId === DONE_STATUS_ID) return null;
-  return issue.maDepletedLabel ?? null;
+function visibleMaLabels(
+  issue: BoardIssue,
+): Array<{ id: number; name: string; color: string }> {
+  if (issue.statusId === DONE_STATUS_ID) return [];
+  return [issue.maDepletedLabel, issue.maExpiredLabel].filter(
+    (l): l is { id: number; name: string; color: string } => l != null,
+  );
 }
 
 /** Search tokens for the amber "ค้าง N วัน" badge the card actually renders. */
@@ -851,7 +856,8 @@ const TrelloCardContent = memo(function TrelloCardContent({
   const theme = useTheme();
   // ลำดับชนะในแถวป้ายเดียว: ป้าย MA หมด (จาก label ที่กฎเลือก) > สัญญาใกล้หมด
   // (1–7 วัน, งานยังไม่เสร็จ) > งานค้าง — ทุกตัวอยู่แถวเดียวกันเสมอ
-  const maLabel = visibleMaLabel(issue);
+  const maLabels = visibleMaLabels(issue);
+  const maLabel = maLabels[0] ?? null;
   // Trello-style: กดแถบสีเพื่อกางแสดงชื่อป้าย (แล้วกดอีกรอบเพื่อยุบ)
   const [labelsExpanded, setLabelsExpanded] = useState(false);
   const expiringDays = expiringDaysFor(issue);
@@ -874,10 +880,14 @@ const TrelloCardContent = memo(function TrelloCardContent({
   // Trello-style label strips on top of the card: every label — including
   // "MA หมดอายุ" — is a colour bar; clicking the strip expands ALL names.
   // Collapsed shows at most 4 bars + one "+N" stub (hover lists the rest).
+  const maLabelIds = new Set([
+    ...(issue.maDepletedLabel ? [issue.maDepletedLabel.id] : []),
+    ...(issue.maExpiredLabel ? [issue.maExpiredLabel.id] : []),
+  ]);
   const allLabels = [
     // ตัดด้วย id ดิบเสมอ — ป้ายที่ถูกติดจริงจะได้หายไปด้วยบนการ์ดเสร็จ
-    ...(issue.labels ?? []).filter((lbl) => lbl.id !== issue.maDepletedLabel?.id),
-    ...(maLabel ? [maLabel] : []),
+    ...(issue.labels ?? []).filter((lbl) => !maLabelIds.has(lbl.id)),
+    ...maLabels,
   ];
   const labelBars = allLabels.slice(0, 4);
   const hiddenLabels = allLabels.slice(4);
@@ -1186,7 +1196,7 @@ const TrelloCard = memo(function TrelloCard({
       ) : undefined,
     [canEdit, canDelete, canUnlockIssue, issue.isLocked, hovered],
   );
-  const maLabel = visibleMaLabel(issue);
+  const maLabel = visibleMaLabels(issue)[0] ?? null;
 
   return (
     <Paper
@@ -3968,9 +3978,9 @@ function BoardFilterPanel({
   selectedCompanyIds,
   selectedAssigneeIds,
   selectedReporterIds,
-  onlyUndone,
   onlyStale,
   onlyMaDepleted,
+  onlyMaExpired,
   onlyExpiring,
   isCustomer,
   countsByGroup,
@@ -3983,9 +3993,9 @@ function BoardFilterPanel({
   onToggleCompany,
   onToggleAssignee,
   onToggleReporter,
-  onToggleUndone,
   onToggleStale,
   onToggleMaDepleted,
+  onToggleMaExpired,
   onToggleExpiring,
 }: {
   anchorEl: HTMLElement | null;
@@ -4004,10 +4014,10 @@ function BoardFilterPanel({
   selectedCompanyIds: number[];
   selectedAssigneeIds: string[];
   selectedReporterIds: string[];
-  /** "สถานะงาน" — the four card-signal checkboxes (AND-combined). */
-  onlyUndone: boolean;
+  /** "สถานะงาน" — the four card-signal checkboxes (OR-combined). */
   onlyStale: boolean;
   onlyMaDepleted: boolean;
+  onlyMaExpired: boolean;
   onlyExpiring: boolean;
   isCustomer: boolean;
   /** lazily loaded per opened group, from GET /issues/counts */
@@ -4021,9 +4031,9 @@ function BoardFilterPanel({
   onToggleCompany: (companyId: number) => void;
   onToggleAssignee: (userId: string) => void;
   onToggleReporter: (userId: string) => void;
-  onToggleUndone: () => void;
   onToggleStale: () => void;
   onToggleMaDepleted: () => void;
+  onToggleMaExpired: () => void;
   onToggleExpiring: () => void;
 }) {
   const t = useTranslations("Boards");
@@ -4040,9 +4050,9 @@ function BoardFilterPanel({
     selectedCompanyIds.length +
     selectedAssigneeIds.length +
     selectedReporterIds.length +
-    Number(onlyUndone) +
     Number(onlyStale) +
     Number(onlyMaDepleted) +
+    Number(onlyMaExpired) +
     Number(onlyExpiring);
   const startsOpen = (count: number, fallback: boolean) =>
     totalSelected > 0 ? count > 0 : fallback;
@@ -4141,17 +4151,11 @@ function BoardFilterPanel({
   /**
    * "สถานะงาน" — the four signals already painted on each card. Every option
    * is a server-side flag (never an in-memory filter) because columns page 20
-   * cards and `/issues/counts` must agree. No per-option count is sent: the
-   * panel renders counts only when supplied, and these flags are cheap toggles.
+   * cards and `/issues/counts` must agree. Ticking several is an OR: the API
+   * returns the UNION of the selected signals, not their intersection.
+   * "ยังไม่เสร็จ" is not here any more — it stays a dashboard-drill chip only.
    */
   const workOptions: FilterOption[] = [
-    {
-      id: "undone",
-      label: t("filter.onlyUndone"),
-      checked: onlyUndone,
-      onToggle: onToggleUndone,
-      start: <ViewKanbanIcon sx={{ fontSize: 16, flexShrink: 0, color: "primary.main" }} />,
-    },
     {
       id: "stale",
       label: t("filter.onlyStale"),
@@ -4165,6 +4169,13 @@ function BoardFilterPanel({
       checked: onlyMaDepleted,
       onToggle: onToggleMaDepleted,
       start: <FlagIcon sx={{ fontSize: 16, flexShrink: 0, color: "error.main" }} />,
+    },
+    {
+      id: "maExpired",
+      label: t("filter.onlyMaExpired"),
+      checked: onlyMaExpired,
+      onToggle: onToggleMaExpired,
+      start: <EventBusyIcon sx={{ fontSize: 16, flexShrink: 0, color: "error.main" }} />,
     },
     {
       id: "expiring",
@@ -4194,12 +4205,12 @@ function BoardFilterPanel({
       title: t("filter.sectionWork"),
       icon: <ReportProblemOutlinedIcon sx={{ fontSize: 18 }} />,
       count:
-        Number(onlyUndone) +
         Number(onlyStale) +
         Number(onlyMaDepleted) +
+        Number(onlyMaExpired) +
         Number(onlyExpiring),
       options: workOptions,
-      initialOpen: onlyUndone || onlyStale || onlyMaDepleted || onlyExpiring,
+      initialOpen: onlyStale || onlyMaDepleted || onlyMaExpired || onlyExpiring,
     },
     {
       key: "app",
@@ -6033,10 +6044,15 @@ function FolderView({
                 // Trello-style label stubs, same as the Kanban card — first 4
                 // render, the rest collapse into ONE "+N" stub (hover lists
                 // the hidden names) instead of vanishing silently
-                const maLabel = visibleMaLabel(issue);
+                const maLabels = visibleMaLabels(issue);
+                const maLabel = maLabels[0] ?? null;
+                const maLabelIds = new Set([
+                  ...(issue.maDepletedLabel ? [issue.maDepletedLabel.id] : []),
+                  ...(issue.maExpiredLabel ? [issue.maExpiredLabel.id] : []),
+                ]);
                 const allLabels = [
-                  ...(issue.labels ?? []).filter((lbl) => lbl.id !== issue.maDepletedLabel?.id),
-                  ...(maLabel ? [maLabel] : []),
+                  ...(issue.labels ?? []).filter((lbl) => !maLabelIds.has(lbl.id)),
+                  ...maLabels,
                 ];
                 const labelBars = allLabels.slice(0, 4);
                 const hiddenLabels = allLabels.slice(4);
@@ -6463,12 +6479,13 @@ function BoardsPageInner() {
   /** Toolbar date range — filters cards by the date printed on each card. */
   const [dateRange, setDateRange] = useState<DateRangeValue>({ from: "", to: "" });
   /**
-   * "สถานะงาน" panel flags. "ยังไม่เสร็จ" reuses `drill.notDone` so the chip
-   * from a dashboard drill and the checkbox can never disagree; the other
-   * three are plain local toggles. All four ride the shared `query` below.
+   * "สถานะงาน" panel flags — local toggles that all ride the shared `query`.
+   * Tick several → OR (the API returns the union). "ยังไม่เสร็จ" is no longer
+   * a panel checkbox: `drill.notDone` stays a dashboard-drill chip only.
    */
   const [onlyStale, setOnlyStale] = useState(false);
   const [onlyMaDepleted, setOnlyMaDepleted] = useState(false);
+  const [onlyMaExpired, setOnlyMaExpired] = useState(false);
   const [onlyExpiring, setOnlyExpiring] = useState(false);
 
   /**
@@ -6499,6 +6516,7 @@ function BoardsPageInner() {
       cardOrder,
       stale: onlyStale,
       maDepleted: onlyMaDepleted,
+      maExpired: onlyMaExpired,
       expiring: onlyExpiring,
     }),
     [
@@ -6516,6 +6534,7 @@ function BoardsPageInner() {
       cardOrder,
       onlyStale,
       onlyMaDepleted,
+      onlyMaExpired,
       onlyExpiring,
     ],
   );
@@ -6581,6 +6600,7 @@ function BoardsPageInner() {
     setDateRange({ from: "", to: "" });
     setOnlyStale(false);
     setOnlyMaDepleted(false);
+    setOnlyMaExpired(false);
     setOnlyExpiring(false);
     setFilterCounts({});
   }, []);
@@ -6672,11 +6692,10 @@ function BoardsPageInner() {
     );
   };
 
-  /** "สถานะงาน" — notDone is the drill state already shown as a chip. */
-  const handleToggleUndone = () =>
-    setDrillFilters((prev) => ({ ...prev, notDone: !prev.notDone }));
+  /** "สถานะงาน" checkboxes — independent toggles; the API ORs them together. */
   const handleToggleStale = () => setOnlyStale((v) => !v);
   const handleToggleMaDepleted = () => setOnlyMaDepleted((v) => !v);
+  const handleToggleMaExpired = () => setOnlyMaExpired((v) => !v);
   const handleToggleExpiring = () => setOnlyExpiring((v) => !v);
 
   const handleToggleCategoryFilter = (categoryId: number) => {
@@ -6934,6 +6953,13 @@ function BoardsPageInner() {
         onDelete: () => setOnlyMaDepleted(false),
       });
     }
+    if (onlyMaExpired) {
+      chips.push({
+        key: "work-ma-expired",
+        label: t("filter.onlyMaExpired"),
+        onDelete: () => setOnlyMaExpired(false),
+      });
+    }
     if (onlyExpiring) {
       chips.push({
         key: "work-expiring",
@@ -6959,6 +6985,7 @@ function BoardsPageInner() {
     drillFilters,
     onlyStale,
     onlyMaDepleted,
+    onlyMaExpired,
     onlyExpiring,
     t,
     ft,
@@ -7339,17 +7366,17 @@ function BoardsPageInner() {
             selectedCompanyIds={selectedCompanyIds}
             selectedAssigneeIds={selectedAssigneeIds}
             selectedReporterIds={selectedReporterIds}
-            onlyUndone={drillFilters.notDone}
             onlyStale={onlyStale}
             onlyMaDepleted={onlyMaDepleted}
+            onlyMaExpired={onlyMaExpired}
             onlyExpiring={onlyExpiring}
             isCustomer={isCustomer}
             countsByGroup={filterCounts}
             onGroupOpen={handleFilterGroupOpen}
             onClearAll={handleClearAllFilters}
-            onToggleUndone={handleToggleUndone}
             onToggleStale={handleToggleStale}
             onToggleMaDepleted={handleToggleMaDepleted}
+            onToggleMaExpired={handleToggleMaExpired}
             onToggleExpiring={handleToggleExpiring}
             onToggleStatus={handleToggleStatusFilter}
             onTogglePriority={handleTogglePriorityFilter}

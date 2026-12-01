@@ -106,6 +106,10 @@ function makeService() {
     customerDeleteStatuses: jest.fn().mockResolvedValue([]),
     // no `ma.depleted → add_label` rule by default (no card chip)
     maDepletedLabel: jest.fn().mockResolvedValue(null),
+    // and no `ma.expired → add_label` rule (contract expiry is a separate signal)
+    maExpiredLabel: jest.fn().mockResolvedValue(null),
+    // task-type edits sync the "MA hours depleted" label (fire-and-forget)
+    syncMaDepletedLabel: jest.fn().mockResolvedValue(undefined),
   };
   const notifications = {
     notifyIssueEvent: jest.fn().mockResolvedValue(undefined),
@@ -1407,7 +1411,8 @@ describe("IssuesService.findAll — the board's \"สถานะงาน\" fil
     await service.findAll(PARAMS, [], null, undefined, { stale: true });
 
     const calls: unknown[][] = builderOf(issues).andWhere.mock.calls;
-    expect(calls.some(([sql]) => String(sql) === "1 = 0")).toBe(true);
+    // now part of the OR group — one clause, not the only clause
+    expect(calls.some(([sql]) => String(sql).includes("1 = 0"))).toBe(true);
   });
 
   it("?maDepleted=1 keeps only cards with a latched pair AND an active label rule", async () => {
@@ -1466,6 +1471,83 @@ describe("IssuesService.findAll — the board's \"สถานะงาน\" fil
 
     expect(apps.daysLeftForPairs).toHaveBeenCalled();
     expect(matchingIdsParam(issues)).toEqual([11]);
+  });
+
+  it("?maExpired=1 uses the due date only — no label rule needed, renewal excludes the card", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([
+        { id: 11, appId: 1, statusId: 2, companyId: 3 }, // 2 days PAST due → expired
+        { id: 12, appId: 9, statusId: 2, companyId: 8 }, // 5 days left → renewed
+      ])
+      .mockResolvedValue([]);
+    apps.daysLeftForPairs.mockResolvedValue(
+      new Map([
+        ["1:3", -2],
+        ["9:8", 5],
+      ]),
+    );
+
+    await service.findAll(PARAMS, [], null, undefined, { maExpired: true });
+
+    expect(apps.daysLeftForPairs).toHaveBeenCalled();
+    expect(rulesEngine.maExpiredLabel).not.toHaveBeenCalled(); // date only
+    expect(matchingIdsParam(issues)).toEqual([11]);
+  });
+
+  it("?maExpired=1 matches nothing when the pair has no due date", async () => {
+    const { service, issues, apps } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([{ id: 11, appId: 1, statusId: 2, companyId: 3 }])
+      .mockResolvedValue([]);
+    apps.daysLeftForPairs.mockResolvedValue(new Map());
+
+    await service.findAll(PARAMS, [], null, undefined, { maExpired: true });
+
+    expect(matchingIdsParam(issues)).toEqual([-1]);
+  });
+
+  it("ticking several work flags is an OR — every selected signal contributes", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    rulesEngine.staleRules.mockResolvedValue([{ statusId: 7, days: 3 }]);
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([
+        { id: 11, appId: 1, statusId: 2, companyId: 3 }, // MA หมด + หมดอายุ
+        { id: 12, appId: 9, statusId: 2, companyId: 8 }, // ใกล้หมดอายุ
+        { id: 13, appId: 5, statusId: 7, companyId: 6 }, // งานค้าง (via stale SQL)
+      ])
+      .mockResolvedValue([]);
+    apps.maDepletedPairs.mockResolvedValue(new Set(["1:3"]));
+    rulesEngine.maDepletedLabel.mockResolvedValue({ id: 5, name: "ชั่วโมง MA หมด", color: "#f44336" });
+    apps.daysLeftForPairs.mockResolvedValue(
+      new Map([
+        ["1:3", -2],
+        ["9:8", 5],
+      ]),
+    );
+
+    await service.findAll(PARAMS, [], null, undefined, {
+      stale: true,
+      maDepleted: true,
+      maExpired: true,
+      expiring: true,
+    });
+
+    const calls: unknown[][] = builderOf(issues).andWhere.mock.calls;
+    const work = calls.find(([sql]) => String(sql).includes("matchingIds"));
+    expect(work).toBeDefined();
+    const clause = String(work![0]);
+    // ONE combined clause with the stale SQL OR'd with the pair-id union
+    expect(clause).toContain(" OR ");
+    expect(clause).toContain("staleStatus0");
+    expect(clause).toContain("matchingIds");
+    expect((work![1] as { matchingIds: number[] }).matchingIds).toEqual([11, 12]);
   });
 
   it("never touches the pair lookups without a flag — every other list stays unchanged", async () => {
