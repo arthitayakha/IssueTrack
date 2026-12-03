@@ -96,6 +96,14 @@
 
 ---
 
+## MD06 — Role / Position กับเมนูของผู้ใช้
+
+| Module | Test Scenario Name | Test Case ID | Test Case Name | Test Step | Prerequisite | Expected result | Test status |
+| ------------------------ | ------------------ | ------------ | -------------- | --------- | ------------ | --------------- | ----------- |
+| master-data / users | Role | MD06_TC001 | เพิ่ม Role แล้วเชื่อม User | 1. เปิดแท็บ Roles<br>2. สร้างหรือแก้ไข Role และกำหนด Permission<br>3. เปิดแท็บ Users<br>4. เชื่อม Role กับ User<br>5. Logout และ Login ด้วย User นั้น<br>6. ตรวจ Sidebar และหน้าที่เปิดได้ | มีสิทธิ์จัดการ User/Role | เมนูและหน้าที่เห็นตรงกับ Permission ของ Role หลัง Login ใหม่ | No Run |
+| master-data / users | Position | MD06_TC002 | เพิ่ม Position แล้วเชื่อม User | 1. เปิดแท็บ Positions<br>2. สร้าง Position และกำหนด Permission<br>3. เชื่อม Position กับ User<br>4. Logout และ Login ใหม่<br>5. ตรวจเมนูและลองเปิดหน้าที่เกี่ยวข้อง | มีสิทธิ์จัดการ Position/User | สิทธิ์ที่มีผลกับ User เป็นไปตาม Position และ whitelist ปัจจุบัน | No Run |
+| master-data / users | Role + Position | MD06_TC003 | User มีทั้ง Role และ Position | 1. กำหนด Role ให้ User<br>2. กำหนด Position ให้ User<br>3. Logout และ Login ใหม่<br>4. ตรวจเมนูที่แสดง<br>5. ทดสอบหน้าที่มีเฉพาะ Role และเฉพาะ Position | User มี Role และ Position พร้อมกัน | ระบบใช้ effective permission ตามกติกาปัจจุบัน ไม่แสดงเมนูเกินสิทธิ์ | No Run |
+
 ## 6. ชangelog
 
 | วันที่ | ผู้แก้ | รายการ |

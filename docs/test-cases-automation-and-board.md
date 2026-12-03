@@ -729,6 +729,31 @@
 
 ---
 
+## MA-BOARD — MA / วันหมดอายุ / ประเภทงานบนบอร์ด
+
+| Module | Test Scenario Name | Test Case ID | Test Case Name | Test Step | Prerequisite | Expected result | Test status |
+| ------------------------ | ------------------ | ------------ | -------------- | --------- | ------------ | --------------- | ----------- |
+| board / expiry | Expiry badge | MA_BOARD_TC001 | เหลือวันหมดอายุ 5 วัน | 1. เตรียมข้อมูลระบบให้เหลือวันหมดอายุ 5 วัน<br>2. เปิด `/boards`<br>3. ค้นหาการ์ดของคู่แอป/บริษัท<br>4. ตรวจ badge สี ข้อความ และ tooltip | มี Issue ของคู่แอป/บริษัท | แสดงสถานะใกล้หมดอายุและจำนวนวันตามระบบปัจจุบัน | No Run |
+| board / expiry | Expiry badge | MA_BOARD_TC002 | เหลือวันหมดอายุ 1 วัน | 1. เตรียมข้อมูลให้เหลือวันหมดอายุ 1 วัน<br>2. เปิด Board<br>3. ตรวจการ์ดและข้อความวันหมดอายุ | มี Issue ที่ผูกกับข้อมูลระบบ | แสดงสถานะวิกฤต/ใกล้หมดอายุตาม UI ปัจจุบัน | No Run |
+| board / expiry | Expiry badge | MA_BOARD_TC003 | วันหมดอายุเป็นวันนี้ | 1. เตรียมข้อมูลให้วันหมดอายุเป็นวันที่ทดสอบ<br>2. Refresh Board<br>3. ตรวจข้อความและสีของการ์ด<br>4. ทดลองเปิดรายละเอียด | มี Issue ของคู่แอป/บริษัท | แสดงสถานะหมดอายุของวันปัจจุบันตามระบบ | No Run |
+| board / expiry | Expiry badge | MA_BOARD_TC004 | วันหมดอายุผ่านมาแล้ว 1 วัน | 1. เตรียมข้อมูลให้วันหมดอายุผ่านมาแล้ว 1 วัน<br>2. เปิด Board<br>3. ตรวจ badge/label และรายละเอียด Issue | มี Issue ที่ยังไม่ถูกลบ | แสดงสถานะหมดอายุและจำนวนวันที่ผ่านมาตามระบบ | No Run |
+| board / task type | Move guard | MA_BOARD_TC005 | MA หมด เลือก Bug แล้วลาก | 1. เตรียม MA เป็น 0<br>2. เปิดรายละเอียด Issue<br>3. เลือกประเภท Bug<br>4. บันทึก<br>5. ลากการ์ดไป Status อื่น<br>6. ตรวจผลการย้าย | มีกฎหรือเงื่อนไข Move ที่ใช้งานอยู่ | ตรวจว่าการ์ด Bug แสดงผลและถูก/ไม่ถูกกันการลากตาม guard ปัจจุบัน | No Run |
+| board / task type | Move guard | MA_BOARD_TC006 | MA หมด เลือก MA แล้วลาก | 1. เตรียม MA เป็น 0<br>2. เปิดรายละเอียด Issue<br>3. เลือกประเภท MA<br>4. บันทึก<br>5. ลากการ์ดไป Status อื่น | MA หมดและมี Issue | ระบบแสดงข้อความ/ปฏิเสธการลากตาม MA/task-type guard ปัจจุบัน | No Run |
+| board / task type | Move guard | MA_BOARD_TC007 | ชั่วโมง MA หมด เลือก Bug แล้วลาก | 1. เตรียมชั่วโมง MA ถูกใช้จนหมด<br>2. เลือกประเภท Bug<br>3. บันทึก<br>4. ลากการ์ดไปแต่ละ Status ที่เกี่ยวข้อง<br>5. บันทึก response และข้อความ | มี Issue และกฎที่เกี่ยวข้อง | ผลการลากของ Bug ตรงกับกฎปัจจุบัน | No Run |
+| board / task type | Move guard | MA_BOARD_TC008 | ชั่วโมง MA หมด เลือก MA แล้วลาก | 1. เตรียมชั่วโมง MA เป็น 0<br>2. เลือกประเภท MA<br>3. บันทึก<br>4. ทดลองลากไป Status อื่น | มี Issue ที่ผูกกับคู่แอป/บริษัท | ระบบแสดงผลตาม guard ของ MA ที่หมด | No Run |
+| board / task type | Move guard | MA_BOARD_TC009 | ไม่เลือกประเภทงานแล้วลาก | 1. เปิดรายละเอียด Issue ที่ยังไม่ระบุประเภท<br>2. ปิดรายละเอียด<br>3. ลากการ์ดไปแต่ละ Status<br>4. ตรวจข้อความและ HTTP response | มีกฎ `issue.require_task_type` ชี้ Status ต้นทาง | การ์ดถูกกันเมื่อออกจาก Status ที่บังคับ และข้อความบอกให้เลือกประเภทงาน | No Run |
+| board / task type | Clear and retry | MA_BOARD_TC010 | เลือกประเภทงานครั้งแรกแล้วล้าง | 1. เปิดรายละเอียด Issue<br>2. เลือกประเภทงานครั้งแรก<br>3. บันทึก<br>4. เปิดรายละเอียดอีกครั้ง<br>5. กดล้างประเภทงาน<br>6. บันทึกและลองลาก | มีกฎบังคับประเภทงาน | ค่าเป็น “ยังไม่ระบุ” และ Move Guard กลับมาทำงานตามสถานะปัจจุบัน | No Run |
+| board / task type | Clear and retry | MA_BOARD_TC011 | เลือกและล้างประเภทงาน 3–4 รอบ | 1. เลือกประเภทงานและบันทึก<br>2. ล้างและบันทึก<br>3. ทำซ้ำรวม 3–4 รอบ<br>4. Refresh Board<br>5. ตรวจรายละเอียดและลองลาก | มี Issue เดิมและกฎประเภทงาน | ค่าไม่ค้างผิดจากรอบก่อน ไม่มีข้อมูลซ้ำ และ guard ใช้ค่ารอบล่าสุด | No Run |
+
+## AUTO-DUP — กฎซ้ำและการเปิด/ปิดกฎ
+
+| Module | Test Scenario Name | Test Case ID | Test Case Name | Test Step | Prerequisite | Expected result | Test status |
+| ------------------------ | ------------------ | ------------ | -------------- | --------- | ------------ | --------------- | ----------- |
+| automation / duplicate | Different status | AUTO_DUP_TC001 | Trigger เดิมแต่คนละ Status | 1. เปิดแท็บ Automation<br>2. กดสร้างกฎ<br>3. เลือก Trigger ที่ต้องการ<br>4. เลือก Status A<br>5. เลือก Action<br>6. บันทึกกฎ<br>7. สร้างกฎใหม่ด้วย Trigger เดิม<br>8. เลือก Status B<br>9. เลือก Action และบันทึก | มี Status A และ B และมีสิทธิ์ `automation.update` | ระบบตรวจว่าคนละ Status เป็นเงื่อนไขคนละชุด และแสดงผลการสร้างตาม validation ปัจจุบัน | No Run |
+| automation / duplicate | Same condition | AUTO_DUP_TC002 | Trigger และ Status เดิม | 1. สร้างกฎด้วย Trigger และ Status ที่กำหนด<br>2. เลือก Action<br>3. บันทึกกฎแรก<br>4. สร้างกฎใหม่ด้วย Trigger และ Status เดิม<br>5. เลือก Action<br>6. กดบันทึก<br>7. ตรวจข้อความและรายการกฎ | มีกฎแรกอยู่แล้วและมีสิทธิ์แก้ไขกฎ | ระบบยอมให้สร้างหรือแจ้ง Duplicate ตามกติกาปัจจุบัน และต้องไม่บันทึกข้อมูลซ้ำโดยไม่แสดงผลให้ผู้ใช้ทราบ | No Run |
+| automation / duplicate | Same action | AUTO_DUP_TC003 | Trigger และ Action เดิม | 1. สร้างกฎด้วย Trigger ที่กำหนด<br>2. เลือก Action ที่กำหนด<br>3. บันทึกกฎ<br>4. สร้างกฎใหม่ด้วย Trigger และ Action เดิม<br>5. บันทึก<br>6. จุดชนวนเหตุการณ์<br>7. เปิด Run History และตรวจผล | มีข้อมูลสำหรับจุดชนวน Trigger | ระบบจัดการกฎซ้ำตาม validation/engine ปัจจุบัน และไม่ทำ Action ซ้ำผิดกติกา | No Run |
+| automation / duplicate | Disabled rule | AUTO_DUP_TC004 | ปิดกฎเดิมแล้วสร้างกฎซ้ำ | 1. เปิดรายการกฎ<br>2. ปิดการใช้งานกฎเดิม<br>3. สร้างกฎใหม่ด้วย Trigger และ Action เดิม<br>4. บันทึกกฎใหม่<br>5. จุดชนวนเหตุการณ์<br>6. ตรวจผลบน Issue/Board และ Run History | กฎเดิมปิดอยู่และมีสิทธิ์ `automation.update` | กฎที่ปิดไม่ทำงาน ส่วนกฎใหม่ทำงานตามสถานะและเงื่อนไขของกฎใหม่ | No Run |
+
 ## ส่วนที่ 3 — Technical Reference: Triggers และ Actions
 
 # Triggers & Actions — ระบบกฎอัตโนมัติ (Rule Engine)
