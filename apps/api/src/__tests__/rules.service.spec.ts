@@ -285,7 +285,7 @@ describe("RulesService", () => {
       rules.findOne.mockResolvedValue(ruleRecord({ id: 13 }));
 
       const created = await service.create(
-        { ...copy, actionKey: "issue.set_priority", actionConfig: { priority: "2" } },
+        { ...copy, actionKey: "issue.add_label", actionConfig: { label: "2" } },
         ACTOR,
       );
 

@@ -501,9 +501,16 @@ private async buildFindAllQuery(
             // impossible there, so no card can carry that label either.
             const expired = left != null && left <= 0;
             // "ชั่วโมง MA หมด" needs the latch AND a live label rule AND a
-            // contract that has not reached its due date.
+            // contract that has not reached its due date. Done cards are
+            // excluded just like the "ใกล้หมดอายุ" border: finishing a card
+            // doesn't restore the pair's hours, but a finished card no longer
+            // needs triage — the badge itself stays a pair-level signal.
             const depletedHit =
-              filters.maDepleted && !expired && depletedLabel != null && depleted.has(key);
+              filters.maDepleted &&
+              row.statusId !== DONE_STATUS_ID &&
+              !expired &&
+              depletedLabel != null &&
+              depleted.has(key);
             // "MA หมดอายุ" is JUST the due date (the rule only draws a label).
             const expiredHit = filters.maExpired && expired;
             // "ใกล้หมดอายุ (1–7 วัน)" — done cards never carry the red border.

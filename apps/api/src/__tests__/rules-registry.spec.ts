@@ -4,6 +4,7 @@ import {
   INVALID_ACTION_COMBOS,
   RULE_ACTIONS,
   RULE_ACTION_CATEGORIES,
+  RULE_TEMPLATE_ACTIONS,
   RULE_ACTION_RECOMMENDATIONS,
   RULE_TRIGGERS,
   RULE_TRIGGER_CATEGORIES,
@@ -185,6 +186,72 @@ describe("rules registry integrity", () => {
 });
 
 describe("getPickerActions — wizard step ② list", () => {
+  it("uses the final action matrix for the Move & Assign templates", () => {
+    const cases: Array<[string, string, string[]]> = [
+      ["issue.created", "created_any", ["issue.move_status", "issue.add_label", "issue.comment"]],
+      ["issue.priority_changed", "priority_changed_to", [
+        "issue.add_label",
+        "issue.remove_label",
+        "issue.comment",
+        "issue.move_status",
+        "issue.assign",
+      ]],
+      ["issue.category_changed", "category_changed_to", [
+        "issue.assign",
+        "issue.add_label",
+        "issue.remove_label",
+        "issue.comment",
+      ]],
+      ["work_session.started", "timer_started", ["issue.add_label", "issue.comment"]],
+      ["work_session.stopped", "timer_stopped", ["issue.add_label", "issue.remove_label"]],
+      ["ma.depleted", "ma_depleted_any", ["issue.add_label"]],
+      ["ma.expired", "ma_expired_any", ["issue.add_label"]],
+      ["issue.moved", "moved_to", [
+        "issue.lock",
+        "issue.require_task_type",
+        "issue.customer_delete_status",
+        "issue.open_analysis",
+        "issue.open_resolution",
+        "issue.add_label",
+        "issue.remove_label",
+        "work_session.start",
+        "work_session.stop",
+        "work_session.reset",
+        "issue.allow_time_entry",
+        "issue.comment",
+      ]],
+      ["issue.moved", "moved_from", [
+        "issue.require_task_type",
+        "issue.customer_delete_status",
+        "issue.open_analysis",
+        "issue.open_resolution",
+        "issue.add_label",
+        "issue.remove_label",
+        "work_session.start",
+        "work_session.stop",
+        "work_session.reset",
+        "issue.allow_time_entry",
+        "issue.comment",
+      ]],
+      ["issue.moved", "moved_any", [
+        "issue.add_label",
+        "issue.remove_label",
+        "issue.comment",
+        "issue.move_step_only",
+        "issue.require_task_type",
+      ]],
+      ["issue.assigned", "assigned_to", ["issue.add_label", "issue.remove_label", "issue.comment"]],
+    ];
+
+    for (const [triggerKey, templateKey, expected] of cases) {
+      const offered = RULE_ACTION_CATEGORIES.flatMap((cat) =>
+        getPickerActions(triggerKey, cat.key, templateKey).map((action) => action.key),
+      );
+      expect(offered.sort()).toEqual(expected.sort());
+      expect([...RULE_TEMPLATE_ACTIONS[templateKey]].sort()).toEqual(expected.sort());
+    }
+  });
+
   it("offers only actions the engine can run for the trigger", () => {
     const unsupported = RULE_ACTIONS.filter((a) => a.status === "unsupported").map((a) => a.key);
     expect(unsupported.length).toBeGreaterThan(0); // the parked timer actions

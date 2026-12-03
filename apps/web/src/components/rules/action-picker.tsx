@@ -26,6 +26,7 @@ interface ActionPickerProps {
   onActionChange: (key: string) => void;
   onConfigChange: (key: string, value: string) => void;
   onNeedReference: (type: RuleFieldType) => void;
+  blockedActionKeys?: ReadonlySet<string>;
 }
 
 type ParamSchema = { type: string; required?: boolean; maxLength?: number };
@@ -39,6 +40,7 @@ export default function ActionPicker({
   onActionChange,
   onConfigChange,
   onNeedReference,
+  blockedActionKeys = new Set<string>(),
 }: ActionPickerProps) {
   const t = useTranslations("Automation.wizard");
   const theme = useTheme();
@@ -46,7 +48,10 @@ export default function ActionPicker({
   // a category is only offered when at least one action works for this trigger
   // (e.g. the time tab disappears while its actions are still parked)
   const categories = RULE_ACTION_CATEGORIES.filter(
-    (cat) => getPickerActions(triggerKey, cat.key).length > 0,
+    (cat) =>
+      getPickerActions(triggerKey, cat.key, templateKey).some(
+        (action) => !blockedActionKeys.has(action.key) || action.key === actionKey,
+      ),
   );
 
   // reopening step ② must land on the tab holding the picked action, not tab 1
@@ -64,7 +69,9 @@ export default function ActionPicker({
     ? category
     : (categories[0]?.key ?? "");
   // only what the engine can actually run for this trigger; sensible ones first
-  const actions = getPickerActions(triggerKey, activeCategory);
+  const actions = getPickerActions(triggerKey, activeCategory, templateKey).filter(
+    (action) => !blockedActionKeys.has(action.key) || action.key === actionKey,
+  );
 
   function iconFor(key: string) {
     const color = theme.palette.primary.main;

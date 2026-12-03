@@ -294,7 +294,7 @@ export const RULE_TRIGGERS: RuleTriggerDef[] = [
   {
     key: "work_session.started",
     category: "timing",
-    phase: "planned",
+    phase: "mvp",
     label: { th: "เริ่มจับเวลา", en: "Timer started" },
     fields: [
       { key: "status", type: "status", contextKey: "toStatusId" },
@@ -307,7 +307,7 @@ export const RULE_TRIGGERS: RuleTriggerDef[] = [
   {
     key: "work_session.stopped",
     category: "timing",
-    phase: "planned",
+    phase: "mvp",
     label: { th: "หยุดจับเวลา", en: "Timer stopped" },
     fields: [
       { key: "status", type: "status", contextKey: "fromStatusId" },
@@ -704,7 +704,98 @@ const DELETE_GUARD_ACTIONS = new Set(["issue.customer_delete_status"]);
  */
 const BOARD_POLICY_ACTIONS = new Set(["issue.notify_stale", "issue.hide_from_board"]);
 
-export function isActionCompatible(triggerKey: string | null, actionKey: string): boolean {
+/**
+ * Final action policy for the four rows in the Move & Assign card tab.
+ * These are intentionally explicit: this tab is workflow-specific, so an
+ * action that is technically executable can still be invalid for the row.
+ */
+export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
+  created_any: new Set(["issue.move_status", "issue.add_label", "issue.comment"]),
+  priority_changed_to: new Set([
+    "issue.add_label",
+    "issue.remove_label",
+    "issue.comment",
+    "issue.move_status",
+    "issue.assign",
+  ]),
+  category_changed_to: new Set([
+    "issue.assign",
+    "issue.add_label",
+    "issue.remove_label",
+    "issue.comment",
+  ]),
+  timer_started: new Set(["issue.add_label", "issue.comment"]),
+  timer_stopped: new Set(["issue.add_label", "issue.remove_label"]),
+  ma_depleted_any: new Set(["issue.add_label"]),
+  ma_expired_any: new Set(["issue.add_label"]),
+  moved_to: new Set([
+    "issue.lock",
+    "issue.require_task_type",
+    "issue.customer_delete_status",
+    "issue.open_analysis",
+    "issue.open_resolution",
+    "issue.add_label",
+    "issue.remove_label",
+    "work_session.start",
+    "work_session.stop",
+    "work_session.reset",
+    "issue.allow_time_entry",
+    "issue.comment",
+  ]),
+  moved_from: new Set([
+    "issue.require_task_type",
+    "issue.customer_delete_status",
+    "issue.open_analysis",
+    "issue.open_resolution",
+    "issue.add_label",
+    "issue.remove_label",
+    "work_session.start",
+    "work_session.stop",
+    "work_session.reset",
+    "issue.allow_time_entry",
+    "issue.comment",
+  ]),
+  moved_any: new Set([
+    "issue.add_label",
+    "issue.remove_label",
+    "issue.comment",
+    "issue.move_step_only",
+    "issue.require_task_type",
+  ]),
+  assigned_to: new Set(["issue.add_label", "issue.remove_label", "issue.comment"]),
+};
+
+/** Only one active movement-policy rule may exist for each of these switches. */
+export const UNIQUE_ACTIVE_ACTIONS = new Set([
+  "issue.move_step_only",
+  "issue.require_task_type",
+]);
+
+function templateActionSet(triggerKey: string | null, templateKey?: string | null): ReadonlySet<string> | null {
+  if (!templateKey) return null;
+  if (
+    triggerKey === "issue.moved" ||
+    triggerKey === "issue.assigned" ||
+    triggerKey === "issue.created" ||
+    triggerKey === "issue.priority_changed" ||
+    triggerKey === "issue.category_changed" ||
+    triggerKey === "work_session.started" ||
+    triggerKey === "work_session.stopped" ||
+    triggerKey === "ma.depleted" ||
+    triggerKey === "ma.expired"
+  ) {
+    return RULE_TEMPLATE_ACTIONS[templateKey] ?? null;
+  }
+  return null;
+}
+
+export function isActionCompatible(
+  triggerKey: string | null,
+  actionKey: string,
+  templateKey?: string | null,
+): boolean {
+  const templateActions = templateActionSet(triggerKey, templateKey);
+  if (templateActions) return templateActions.has(actionKey);
   if (!triggerKey) return true;
   if (triggerKey === "board.policy") return BOARD_POLICY_ACTIONS.has(actionKey);
   if (BOARD_POLICY_ACTIONS.has(actionKey)) return false;
@@ -758,8 +849,14 @@ export const RULE_ACTION_RECOMMENDATIONS: Record<string, string[]> = {
   "ma.expired": ["issue.add_label"],
 };
 
-export function getRecommendedActions(triggerKey: string | null): string[] {
+export function getRecommendedActions(triggerKey: string | null, templateKey?: string | null): string[] {
   if (!triggerKey) return [];
+  const templateActions = templateActionSet(triggerKey, templateKey);
+  if (templateActions) {
+    return [...templateActions].filter((key) =>
+      RULE_ACTIONS.some((action) => action.key === key && action.status === "supported"),
+    );
+  }
   const recommended = RULE_ACTION_RECOMMENDATIONS[triggerKey] ?? [];
   // never push an action the picker refuses to select (parked / unsupported)
   const supported = new Set(
@@ -774,10 +871,17 @@ export function getRecommendedActions(triggerKey: string | null): string[] {
  * (compatible), with the sensible ones listed first. Parked / unsupported
  * actions are hidden entirely — the picker never offers what cannot work.
  */
-export function getPickerActions(triggerKey: string | null, category: string): RuleActionDef[] {
-  const recommended = new Set(getRecommendedActions(triggerKey));
+export function getPickerActions(
+  triggerKey: string | null,
+  category: string,
+  templateKey?: string | null,
+): RuleActionDef[] {
+  const recommended = new Set(getRecommendedActions(triggerKey, templateKey));
   return getActionsByCategory(category)
-    .filter((action) => action.status === "supported" && isActionCompatible(triggerKey, action.key))
+    .filter(
+      (action) =>
+        action.status === "supported" && isActionCompatible(triggerKey, action.key, templateKey),
+    )
     .sort((a, b) => Number(recommended.has(b.key)) - Number(recommended.has(a.key)));
 }
 

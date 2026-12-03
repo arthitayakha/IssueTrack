@@ -1484,6 +1484,25 @@ describe("IssuesService.findAll — the board's \"สถานะงาน\" fil
     expect(matchingIdsParam(issues)).toEqual([12]);
   });
 
+  it("?maDepleted=1 drops finished cards even when their pair is still latched", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([
+        { id: 11, appId: 1, statusId: 2, companyId: 3 }, // latched, still open → keep
+        { id: 12, appId: 1, statusId: 4, companyId: 3 }, // same latched pair but เสร็จสิ้น → drop
+      ])
+      .mockResolvedValue([]);
+    apps.maDepletedPairs.mockResolvedValue(new Set(["1:3"]));
+    rulesEngine.maDepletedLabel.mockResolvedValue({ id: 5, name: "ชั่วโมง MA หมด", color: "#f44336" });
+    apps.daysLeftForPairs.mockResolvedValue(new Map([["1:3", 5]]));
+
+    await service.findAll(PARAMS, [], null, undefined, { maDepleted: true });
+
+    expect(matchingIdsParam(issues)).toEqual([11]);
+  });
+
   it("?maDepleted=1 matches nothing when the label rule is paused, even with a latched pair", async () => {
     const { service, issues, apps, rulesEngine } = makeService();
     const builder = issues.createQueryBuilder();

@@ -19,7 +19,7 @@ import {
 import { fetchCategories, fetchPositions, fetchPriorities, fetchStatuses, fetchUsers } from "@/lib/board-api";
 import { fetchLabels } from "@/lib/labels-api";
 import { useNotification } from "@/components/notification";
-import { createRule, updateRule, type RulePayload } from "@/lib/rules-api";
+import { createRule, fetchRules, updateRule, type RulePayload } from "@/lib/rules-api";
 import TriggerPicker, { slotKey, type SlotValues } from "./trigger-picker";
 import ActionPicker from "./action-picker";
 import RuleReview from "./rule-review";
@@ -98,6 +98,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
   const [actionConfig, setActionConfig] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(initialRule?.actionConfig ?? {}).map(([k, v]) => [k, String(v)])),
   );
+  const [blockedActionKeys, setBlockedActionKeys] = useState<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     // Reference data is loaded lazily after a trigger/action or dropdown is used.
@@ -135,6 +136,31 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     };
     */
   }, [token]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchRules()
+      .then((rules) => {
+        if (cancelled) return;
+        const blocked = new Set(
+          rules
+            .filter((rule) => rule.isActive && rule.id !== initialRule?.id)
+            .filter((rule) =>
+              rule.actionKey === "issue.move_step_only" ||
+              rule.actionKey === "issue.require_task_type",
+            )
+            .map((rule) => rule.actionKey),
+        );
+        setBlockedActionKeys(blocked);
+      })
+      .catch(() => {
+        // The API validates the same policy; fail open here so a transient
+        // read failure does not make the wizard unusable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRule?.id]);
 
   const trigger = triggerKey ? getTriggerByKey(triggerKey) : undefined;
   const template = trigger?.templates.find((tp) => tp.key === templateKey);
@@ -209,7 +235,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     setTriggerKey(key);
     setTemplateKey(nextTemplate);
     // drop an action that no longer makes sense for the new trigger
-    if (actionKey && !isActionCompatible(key, actionKey)) {
+    if (actionKey && !isActionCompatible(key, actionKey, nextTemplate)) {
       setActionKey(null);
       setActionConfig({});
     }
@@ -478,6 +504,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
             actionKey={actionKey}
             actionConfig={actionConfig}
             refs={refs}
+            blockedActionKeys={blockedActionKeys}
             onActionChange={handleActionChange}
             onConfigChange={(key, value) => setActionConfig((prev) => ({ ...prev, [key]: value }))}
             onNeedReference={ensureReference}

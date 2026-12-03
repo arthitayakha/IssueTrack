@@ -7,7 +7,12 @@ import type {
   RuleDto,
   RuleOperator,
 } from "@kanban/shared";
-import { ruleSignature, type RuleSignatureInput } from "@kanban/shared";
+import {
+  isActionCompatible,
+  ruleSignature,
+  UNIQUE_ACTIVE_ACTIONS,
+  type RuleSignatureInput,
+} from "@kanban/shared";
 import { normalizePagination, type Paginated } from "../../common/pagination";
 import { Rule, type RuleConditionEntry } from "./entities/rule.entity";
 import { ActivityLog } from "../activity-logs/entities/activity-log.entity";
@@ -279,9 +284,33 @@ export class RulesService {
     }
   }
 
+  private assertActionCompatible(
+    triggerKey: string,
+    templateKey: string | null | undefined,
+    actionKey: string,
+  ): void {
+    if (!isActionCompatible(triggerKey, actionKey, templateKey)) {
+      throw new BadRequestException("This action is not available for the selected event");
+    }
+  }
+
+  private async assertUniqueActiveAction(actionKey: string, isActive: boolean, excludeId?: number): Promise<void> {
+    if (!isActive || !UNIQUE_ACTIVE_ACTIONS.has(actionKey)) return;
+    const existing = await this.rules.find({ where: { actionKey, isActive: true } });
+    if (existing.some((rule) => rule.id !== excludeId)) {
+      throw new ConflictException(`Only one active rule is allowed for action ${actionKey}`);
+    }
+  }
+
   async create(input: RuleInput, actor: ActorInfo): Promise<RuleDto> {
     if (!input.triggerKey?.trim()) throw new BadRequestException("triggerKey is required");
     if (!input.actionKey?.trim()) throw new BadRequestException("actionKey is required");
+    this.assertActionCompatible(
+      input.triggerKey.trim(),
+      input.templateKey ?? null,
+      input.actionKey.trim(),
+    );
+    await this.assertUniqueActiveAction(input.actionKey.trim(), input.isActive ?? true);
     await this.assertNotDuplicate({
       triggerKey: input.triggerKey,
       templateKey: input.templateKey ?? null,
@@ -318,6 +347,17 @@ export class RulesService {
     if (input.actionKey !== undefined && !input.actionKey.trim()) {
       throw new BadRequestException("actionKey is required");
     }
+    const nextTriggerKey = input.triggerKey !== undefined ? input.triggerKey.trim() : existing.triggerKey;
+    const nextTemplateKey = input.templateKey !== undefined ? input.templateKey : existing.templateKey;
+    const nextActionKey = input.actionKey !== undefined ? input.actionKey.trim() : existing.actionKey;
+    const identityChanged =
+      nextTriggerKey !== existing.triggerKey ||
+      nextTemplateKey !== existing.templateKey ||
+      nextActionKey !== existing.actionKey;
+    // Preserve legacy rules that predate template-level filtering, but reject
+    // any newly selected trigger/template/action combination.
+    if (identityChanged) this.assertActionCompatible(nextTriggerKey, nextTemplateKey, nextActionKey);
+    await this.assertUniqueActiveAction(nextActionKey, input.isActive ?? existing.isActive, id);
     // A partial body must still be checked as the rule it WILL be — fall back
     // to the stored values exactly the way the assignments below do, and never
     // compare the rule against itself (a rename alone must not 409).
