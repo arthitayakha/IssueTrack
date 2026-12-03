@@ -209,6 +209,7 @@ export interface ReportsToolbarProps {
   onViewChange: (view: ReportView) => void;
   filters: ReportFilters;
   onFiltersChange: (filters: ReportFilters) => void;
+  onFilterOpen: () => void;
   options: FilterOptions;
   onExportPdf: () => void;
   onExportCsv: () => void;
@@ -244,6 +245,7 @@ export function ReportsToolbar({
   onViewChange,
   filters,
   onFiltersChange,
+  onFilterOpen,
   options,
   onExportPdf,
   onExportCsv,
@@ -351,7 +353,10 @@ export function ReportsToolbar({
           <IconButton
             size="medium"
             color={activeCount > 0 ? "primary" : "default"}
-            onClick={(e) => setFilterAnchor(e.currentTarget)}
+            onClick={(e) => {
+              onFilterOpen();
+              setFilterAnchor(e.currentTarget);
+            }}
             aria-label={t("toolbar.filtersBtn")}
             aria-expanded={Boolean(filterAnchor)}
           >

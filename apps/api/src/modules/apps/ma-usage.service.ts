@@ -130,6 +130,12 @@ export interface PeriodUsageResult {
   afterExpiryCount: number;
   /** รายการหลังหมดอายุ (คนละชุดกับ `listedIssues` — ไม่ตัด MA) */
   afterExpiryIssues: PeriodIssueRow[];
+  listedPage: number;
+  listedLimit: number;
+  listedTotalPages: number;
+  afterExpiryPage: number;
+  afterExpiryLimit: number;
+  afterExpiryTotalPages: number;
 }
 
 /** `GET /apps/usage-counts?recordIds=` — นับหลายรอบพร้อมกันแบบไม่โหลดรายการ */
@@ -459,6 +465,8 @@ export class MaUsageService {
     appId: number,
     recordId: number,
     contract?: ViewerScope,
+    page = 1,
+    limit = 20,
   ): Promise<PeriodUsageResult> {
     const link = await this.links.findOne({ where: { id: recordId } });
     if (!link || link.appId !== appId) {
@@ -502,6 +510,19 @@ export class MaUsageService {
       ? listedIds.filter((id) => isAfterExpiryDay(atById.get(id), link.expiresAt))
       : [];
     const withinIds = listedIds.filter((id) => !afterIds.includes(id));
+    const safeLimit = Math.min(Math.max(1, Math.trunc(limit) || 20), 20);
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const pageIds = (ids: number[]) => {
+      const totalPages = ids.length === 0 ? 0 : Math.ceil(ids.length / safeLimit);
+      const currentPage = totalPages === 0 ? 1 : Math.min(safePage, totalPages);
+      return {
+        ids: ids.slice((currentPage - 1) * safeLimit, currentPage * safeLimit),
+        page: currentPage,
+        totalPages,
+      };
+    };
+    const listedPage = pageIds(withinIds);
+    const afterExpiryPage = pageIds(afterIds);
 
     return {
       recordId: link.id,
@@ -518,9 +539,15 @@ export class MaUsageService {
       count: bucket.ids.length,
       issues: await this.loadIssues(bucket.ids),
       listedCount: withinIds.length,
-      listedIssues: await this.loadIssues(withinIds, link.expiresAt),
+      listedIssues: await this.loadIssues(listedPage.ids, link.expiresAt),
       afterExpiryCount: afterIds.length,
-      afterExpiryIssues: await this.loadIssues(afterIds, link.expiresAt),
+      afterExpiryIssues: await this.loadIssues(afterExpiryPage.ids, link.expiresAt),
+      listedPage: listedPage.page,
+      listedLimit: safeLimit,
+      listedTotalPages: listedPage.totalPages,
+      afterExpiryPage: afterExpiryPage.page,
+      afterExpiryLimit: safeLimit,
+      afterExpiryTotalPages: afterExpiryPage.totalPages,
     };
   }
 

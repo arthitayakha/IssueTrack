@@ -12,6 +12,7 @@ import {
   getActionByKey,
   getMessageTokens,
   getPickerActions,
+  type RuleFieldType,
 } from "@kanban/shared";
 import type { ReferenceData } from "./reference-data";
 import { getParamLabel } from "./param-labels";
@@ -24,6 +25,7 @@ interface ActionPickerProps {
   refs: ReferenceData;
   onActionChange: (key: string) => void;
   onConfigChange: (key: string, value: string) => void;
+  onNeedReference: (type: RuleFieldType) => void;
 }
 
 type ParamSchema = { type: string; required?: boolean; maxLength?: number };
@@ -36,6 +38,7 @@ export default function ActionPicker({
   refs,
   onActionChange,
   onConfigChange,
+  onNeedReference,
 }: ActionPickerProps) {
   const t = useTranslations("Automation.wizard");
   const theme = useTheme();
@@ -130,6 +133,7 @@ export default function ActionPicker({
           size="small"
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          SelectProps={{ onOpen: () => onNeedReference(schema.type as RuleFieldType) }}
           sx={{ minWidth: 180 }}
         >
           <MenuItem value="">{t("selectOption")}</MenuItem>

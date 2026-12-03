@@ -92,11 +92,15 @@ function getToken(): string | null {
 }
 
 /**
- * The badge number only — a tiny COUNT the navbar polls every 30s, so a page
- * load never pulls the inbox rows (those load when the bell is opened).
+ * The badge number only — one tiny COUNT on initial load. New notifications
+ * update the badge through SSE; inbox rows load only when the bell is opened.
  */
-export async function fetchNotificationCount(): Promise<{ count: number }> {
-  return apiFetch<{ count: number }>("/notifications/count", {}, getToken());
+export async function fetchNotificationCount(): Promise<{ notificationsCount: number }> {
+  return apiFetch<{ notificationsCount: number }>(
+    "/notifications/notifications-count",
+    {},
+    getToken(),
+  );
 }
 
 /**

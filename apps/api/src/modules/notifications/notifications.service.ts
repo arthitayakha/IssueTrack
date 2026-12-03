@@ -1077,7 +1077,7 @@ export class NotificationsService {
     let sum = total;
     if (read) {
       try {
-        sum = (await this.count(userId)).count;
+        sum = (await this.count(userId)).notificationsCount;
       } catch (error) {
         this.logger.warn(`could not count unread notifications: ${(error as Error).message}`);
         sum = 0;
@@ -1156,8 +1156,10 @@ export class NotificationsService {
    * rows and no actor join. The navbar polls this every 10s instead of pulling
    * the inbox list, which is only fetched when the bell is opened.
    */
-  async count(userId: number): Promise<{ count: number }> {
-    return { count: await this.notifications.count({ where: { userId, isRead: false } }) };
+  async count(userId: number): Promise<{ notificationsCount: number }> {
+    return {
+      notificationsCount: await this.notifications.count({ where: { userId, isRead: false } }),
+    };
   }
 
   /**

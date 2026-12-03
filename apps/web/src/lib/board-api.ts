@@ -821,13 +821,40 @@ export async function fetchVisibleApps(): Promise<PaginatedResponse<App>> {
   );
 }
 
-export async function fetchTrashedIssues(): Promise<TrashedIssue[]> {
-  return apiFetch<TrashedIssue[]>("/issues/trash", {}, getToken());
+/**
+ * **ถังขยะแบบแบ่งหน้า** — shape เดียวกับ `fetchIssues()` (`/issues`) เพราะ
+ * กล่อง "ยกเลิก" ใช้ `Pagination` ตัวเดียวกับมุมมองตาราง; `search` ถูกส่งไป
+ * เซิร์ฟเวอร์ (ค้นทั้งถัง) ไม่ใช่กรองเฉพาะหน้าที่โหลดมาอยู่
+ */
+export async function fetchTrashedIssues(
+  page = 1,
+  limit = 10,
+  search = "",
+): Promise<PaginatedResponse<TrashedIssue>> {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  if (search.trim()) params.set("search", search.trim());
+  return apiFetch<PaginatedResponse<TrashedIssue>>(
+    `/issues/trash?${params.toString()}`,
+    {},
+    getToken(),
+  );
 }
 
 export async function restoreIssue(id: number): Promise<BoardIssue> {
   return apiFetch<BoardIssue>(`/issues/${id}/restore`, {
     method: "PUT",
+  }, getToken());
+}
+
+/**
+ * **ลบถาวรจากถังขยะ** — different from `deleteIssue()` (soft delete into the
+ * trash): this removes the trashed card and its files/history from the DB;
+ * it cannot be restored. The server re-checks "in trash" + the trash list's
+ * per-row scope, so the button is safe to show next to `กู้คืน`.
+ */
+export async function permanentlyDeleteIssue(id: number): Promise<{ deleted: boolean; permanent: boolean }> {
+  return apiFetch<{ deleted: boolean; permanent: boolean }>(`/issues/${id}/permanent`, {
+    method: "DELETE",
   }, getToken());
 }
 

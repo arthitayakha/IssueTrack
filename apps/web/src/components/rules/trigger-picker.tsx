@@ -34,6 +34,7 @@ interface TriggerPickerProps {
   refs: ReferenceData;
   onTriggerChange: (triggerKey: string, templateKey?: string) => void;
   onSlotChange: (slot: string, value: string) => void;
+  onNeedReference: (type: RuleFieldType) => void;
 }
 
 export default function TriggerPicker({
@@ -43,6 +44,7 @@ export default function TriggerPicker({
   refs,
   onTriggerChange,
   onSlotChange,
+  onNeedReference,
 }: TriggerPickerProps) {
   const t = useTranslations("Automation.wizard");
   const theme = useTheme();
@@ -94,6 +96,7 @@ export default function TriggerPicker({
           label={label}
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          SelectProps={{ onOpen: () => onNeedReference(type) }}
           sx={{ minWidth: width, "& .MuiOutlinedInput-root": controlRadius }}
         >
           {includeAll && <MenuItem value="">{t("allOption")}</MenuItem>}

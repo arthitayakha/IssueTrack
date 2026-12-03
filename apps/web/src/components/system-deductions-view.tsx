@@ -66,6 +66,9 @@ export default function SystemDeductionsView({ target }: { target: DeductionTarg
   const locale = useLocale();
   const [status, setStatus] = useState<Status>("loading");
   const [data, setData] = useState<PeriodUsage | null>(null);
+  const [page, setPage] = useState(1);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   /** เลขลำดับของคำขอ — เก่ากว่าคิวปัจจุบันถูกทิ้ง (ไม่เขียน state) */
   const seq = useRef(0);
   /** วนเมื่อกดปุ่ม "ลองใหม่" — เป็น dep ของ effect ดึงข้อมูล */
@@ -74,32 +77,69 @@ export default function SystemDeductionsView({ target }: { target: DeductionTarg
   const { appId, recordId, expired } = target;
 
   useEffect(() => {
-    const mine = ++seq.current;
-    setStatus("loading");
+    setPage(1);
     setData(null);
-    fetchPeriodUsage(appId, recordId)
+  }, [appId, recordId, expired, reloadToken]);
+
+  useEffect(() => {
+    const mine = ++seq.current;
+    if (page === 1) setStatus("loading");
+    else setLoadingMore(true);
+    fetchPeriodUsage(appId, recordId, page, 20)
       .then((result) => {
         if (mine !== seq.current) return;
         // รายการช่วงหมดอายุ = งานที่แจ้งหลังสัญญาจบ (ไม่ได้ตัด MA) — คนละ
         // ชุดกับ `listedIssues` ของรอบจริง จึงต้องเลือกให้ตรงก่อนโชว์
-        setData(
-          expired
-            ? {
-                ...result,
-                issues: result.afterExpiryIssues ?? [],
-                count: result.afterExpiryCount ?? 0,
-                listedIssues: result.afterExpiryIssues ?? [],
-                listedCount: result.afterExpiryCount ?? 0,
-              }
-            : result,
-        );
+        const next = expired
+          ? {
+              ...result,
+              issues: result.afterExpiryIssues ?? [],
+              count: result.afterExpiryCount ?? 0,
+              listedIssues: result.afterExpiryIssues ?? [],
+              listedCount: result.afterExpiryCount ?? 0,
+            }
+          : result;
+        setData((previous) => {
+          if (!previous || page === 1) return next;
+          return {
+            ...next,
+            listedIssues: [...(previous.listedIssues ?? []), ...(next.listedIssues ?? [])],
+            afterExpiryIssues: [
+              ...(previous.afterExpiryIssues ?? []),
+              ...(next.afterExpiryIssues ?? []),
+            ],
+          };
+        });
         setStatus("ready");
       })
       .catch(() => {
         if (mine !== seq.current) return;
-        setStatus("error");
+        if (page === 1) setStatus("error");
+      })
+      .finally(() => {
+        if (mine === seq.current) setLoadingMore(false);
       });
-  }, [appId, recordId, expired, reloadToken]);
+  }, [appId, recordId, expired, reloadToken, page]);
+
+  const hasMore = Boolean(
+    data &&
+      (expired
+        ? (data.afterExpiryPage ?? 1) < (data.afterExpiryTotalPages ?? 0)
+        : (data.listedPage ?? 1) < (data.listedTotalPages ?? 0)),
+  );
+
+  useEffect(() => {
+    const node = loadMoreRef.current;
+    if (!node || !hasMore || loadingMore) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting && !loadingMore) setPage((current) => current + 1);
+      },
+      { rootMargin: "160px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore, loadingMore]);
 
   const caption = (text: string) => (
     <Typography variant="caption" color="text.disabled">
@@ -173,8 +213,19 @@ export default function SystemDeductionsView({ target }: { target: DeductionTarg
               </Typography>
             </Box>
           ) : (
-            <TableContainer sx={{ border: 1, borderColor: "divider", borderRadius: 1 }}>
-              <Table size="small">
+            <TableContainer sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflowX: "hidden" }}>
+              <Table
+                size="small"
+                sx={{
+                  width: "100%",
+                  tableLayout: "fixed",
+                  "& .MuiTableCell-root": {
+                    whiteSpace: "normal !important",
+                    overflowWrap: "anywhere",
+                    wordBreak: "break-word",
+                  },
+                }}
+              >
                 <TableHead>
                   <TableRow>
                     <TableCell>{t("deductionIssueNo")}</TableCell>
@@ -262,6 +313,9 @@ export default function SystemDeductionsView({ target }: { target: DeductionTarg
               </Table>
             </TableContainer>
           )}
+          <Box ref={loadMoreRef} sx={{ height: 24, display: "flex", justifyContent: "center" }}>
+            {loadingMore && <CircularProgress size={18} />}
+          </Box>
         </>
       )}
     </Box>

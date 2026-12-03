@@ -6,7 +6,13 @@ import { getToken } from "./rules-api";
 import { fetchCategories, fetchPriorities, fetchStatuses } from "./board-api";
 // apps-api's `fetchApps` — unlike board-api's, it types `companies[].maHours`,
 // which the MA / คงเหลือ columns need. Same endpoint, same payload.
-import { fetchCompanies, fetchApps, type AppCompanyLink, type UsageCount } from "./apps-api";
+import {
+  fetchCompanies,
+  fetchApps,
+  fetchSystemsApps,
+  type AppCompanyLink,
+  type UsageCount,
+} from "./apps-api";
 import { daysLeftIso } from "./app-expiry";
 
 /**
@@ -26,6 +32,10 @@ export const REPORT_PAGE_SIZE = 10;
 /** Export walks the real API page by page — capped so a huge filter cannot hang the tab. */
 const EXPORT_PAGE_LIMIT = 100;
 const EXPORT_MAX_PAGES = 50;
+
+// React Strict Mode re-runs effects in development. Reuse an identical request
+// while it is in flight so that the second effect does not create another GET.
+const reportRowsInFlight = new Map<string, Promise<ReportPage<ReportRows>>>();
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -659,7 +669,16 @@ async function fetchRealSummary(
   const rows = await fetchSummaryRows(groupBy, query.filters);
   const view: ReportView = groupBy === "person" ? "assignee" : "app";
   const sorted = sortRows(view, rows, query.sort) as SummaryRow[];
-  return paginate(sorted, query.page, query.limit ?? REPORT_PAGE_SIZE);
+  // The API includes one synthetic totals row. It must not consume one of the
+  // ten report slots or inflate the page count; render it as a footer on every
+  // page instead.
+  const totalRow = sorted.find((row) => row.isTotal);
+  const body = sorted.filter((row) => !row.isTotal);
+  const page = paginate(body, query.page, query.limit ?? REPORT_PAGE_SIZE);
+  return {
+    ...page,
+    data: totalRow ? [...page.data, totalRow] : page.data,
+  };
 }
 
 async function fetchRealRows(
@@ -686,7 +705,22 @@ export async function fetchReportRows(
   view: ReportView,
   query: ReportQuery,
 ): Promise<ReportPage<ReportRows>> {
-  return fetchRealRows(view, query);
+  const key = JSON.stringify([
+    view,
+    query.page,
+    query.limit ?? REPORT_PAGE_SIZE,
+    query.sort.field,
+    query.sort.dir,
+    query.filters,
+  ]);
+  const existing = reportRowsInFlight.get(key);
+  if (existing) return existing;
+
+  const request = fetchRealRows(view, query).finally(() => {
+    reportRowsInFlight.delete(key);
+  });
+  reportRowsInFlight.set(key, request);
+  return request;
 }
 
 /**
@@ -807,6 +841,38 @@ export async function loadFilterOptions(): Promise<FilterOptions> {
   } catch {
     return EMPTY_FILTER_OPTIONS;
   }
+}
+
+/**
+ * The company report only needs contract rows and their usage totals. The
+ * systems aggregate already returns both in one response; do not load the
+ * issue filter dictionaries until the user explicitly opens the filter.
+ */
+type CompanyReportData = {
+  appContracts: FilterOptions["appContracts"];
+  usageCounts: UsageCount[];
+};
+
+let companyReportDataInFlight: Promise<CompanyReportData> | null = null;
+
+export async function loadCompanyReportData(): Promise<{
+  appContracts: FilterOptions["appContracts"];
+  usageCounts: UsageCount[];
+}> {
+  if (companyReportDataInFlight) return companyReportDataInFlight;
+  companyReportDataInFlight = fetchSystemsApps(1, 100)
+    .then((response) => ({
+      appContracts: response.support.apps.map((app) => ({
+        id: app.id,
+        name: app.name,
+        companies: app.companies ?? [],
+      })),
+      usageCounts: response.support.usageCounts,
+    }))
+    .finally(() => {
+      companyReportDataInFlight = null;
+    });
+  return companyReportDataInFlight;
 }
 
 /**

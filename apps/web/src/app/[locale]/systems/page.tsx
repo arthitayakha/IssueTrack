@@ -50,13 +50,12 @@ import {
   cancelAppContract,
   deleteAppPeriod,
   deleteAppRecord,
-  fetchCompanies,
   fetchSystemsApps,
-  fetchUsageCounts,
   restoreAppContract,
   type App,
   type AppCompanyLink,
   type Company,
+  type SystemRow,
   type UsageCount,
 } from "@/lib/apps-api";
 import {
@@ -67,19 +66,10 @@ import {
   type ExpiryLabelKey,
   type ExpiryStatus,
 } from "@/lib/app-expiry";
-import { MA_DEDUCTION_PAUSED, pairKey, periodUsedOf } from "@/lib/reports-api";
+import { pairKey, periodUsedOf } from "@/lib/reports-api";
 import { fetchHelpCenterContact } from "@/lib/help-center-api";
 
-/**
- * 1 แถวในตาราง = **1 คู่ แอป×บริษัท** — โชว์เฉพาะ **ช่วงเวลาล่าสุด** ของคู่นั้น
- * (ช่วงเก่าๆ ไปอยู่ในป๊อปอัพ "ประวัติการต่ออายุ" ซึ่งอ่านจาก `app.companies`
- * ของแถวเดียวกัน ไม่ต้องยิง API เพิ่ม) · แอปที่ยังไม่มีรายการเลย**ไม่มีแถว**
- * (ไปจัดการชื่อได้ที่แท็บแอปใน `/master-data`)
- */
-interface SystemRow {
-  app: App;
-  link: AppCompanyLink;
-}
+/* SystemRow imported from @/lib/apps-api (server-paginated row: app × latest link) */
 
 /** ปัดเศษ 1 ตำแหน่ง — เหมือน `round1` ของ reports (วินาที → ชม. อาจมีเศษทศนิยม) */
 function round1(n: number): number {
@@ -159,18 +149,30 @@ export default function SystemsPage() {
   const user = useAuthStore((s) => s.user);
   const { notify } = useNotification();
 
-  const [apps, setApps] = useState<App[]>([]);
+  /** Current page rows from server (10 rows/page, like board table view). */
+  const [pageRows, setPageRows] = useState<SystemRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [tableLoading, setTableLoading] = useState(false);
+  /** All apps for AppFormDialog duplicate check (separate from paged rows). */
+  const [allApps, setAllApps] = useState<App[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [mounted, setMounted] = useState(false);
+  const seqRef = useRef(0);
+  const inFlightRef = useRef<string | null>(null);
+  /** Prevent the same request from being issued twice by React StrictMode. */
+  const loadedRowsRef = useRef(new Set<string>());
+  /** `undefined` means the URL has not been inspected yet; `null` means no deep link. */
+  const deepLinkFocusRef = useRef<
+    { focusAppId: number; focusCompanyId: number } | null | undefined
+  >(undefined);
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   /**
-   * ตัวกรอง 3 ตัว — **ทั้งหมดฝั่ง client** เพราะหน้านี้โหลดทุกแถวมาครบอยู่แล้ว
-   * (`fetchSystemsApps` limit=100 = `MAX_PAGE_SIZE`) จึงไม่ต้องยิง request ใหม่
-   *
-   * สองตัวหลังเป็น **array (multi-select)** แบบ popover ตัวกรองของบอร์ด —
-   * เลือกหลายค่าใน section เดียวกัน = OR, ข้าม section = AND ·  array ว่าง = ไม่กรอง
+   * ตัวกรอง 3 ตัว — ส่งไป server ทุกครั้งที่เปลี่ยน (server-side pagination)
+   * เลือกหลายค่าใน section เดียวกัน = OR, ข้าม section = AND · array ว่าง = ไม่กรอง
    */
   const [search, setSearch] = useState("");
   /** ค่าคือ `company_id` (ฟิลด์ `link.id`) */
@@ -181,17 +183,10 @@ export default function SystemsPage() {
 
   /**
    * ตัวเลข "ใช้ไป" **รายรอบ** (ชม.) คีย์ด้วย `recordId` — ดึงผ่าน
-   * `GET /apps/usage-counts` (`periodUsedHours`) ทันทีที่ `loadApps()` ได้แถวมา
-   * (ต้องรู้ `recordId` ของช่วงล่าสุดก่อนจึงยิงได้)
-   *
-   * **รายรอบ ไม่ใช่ระดับคู่** (ข้อสรุปจากผู้ใช้: "ยังไม่ได้ใช้เลยทำไมมีใช้ไป") —
-   * แถวที่เพิ่งซื้อชั่วโม์จะใช้ไป = 0 → คงเหลือ = เต็มจำนวนที่ซื้อ · คีย์ด้วย
-   * `recordId` เพราะแถวบนตารางคือ **ช่วงล่าสุดของคู่** ต้องอ่านค่าของช่วงนั้น
+   * `GET /apps/usage-counts` (`periodUsedHours`) สำหรับแถวในหน้าปัจจุบัน
    *
    * `error` ต้องแยกจาก `ready` เพราะถ้าดึงไม่ได้แล้วปล่อยให้เหลือ 0
    * ตัวเลข "คงเหลือ" จะเท่ากับ MA ทั้งก้อนซึ่ง**ผิด** → โชว์ `—`
-   *
-   * (`MA_DEDUCTION_PAUSED` ยังปิดหักได้ที่จุดเดียว — `periodUsedOf()` คืน 0 ให้เอง)
    */
   const [usedByRecord, setUsedByRecord] = useState<Map<number, UsageCount>>(new Map());
   const [usageStatus, setUsageStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -258,7 +253,6 @@ export default function SystemsPage() {
    * **ครั้งเดียวต่อการ mount** — ถ้าไม่มี ref การปิดป๊อปอัพแล้ว `loadApps()`
    * รอบต่อไป (หรือ re-render) จะตั้ง `detailKey` ใหม่ → เด้งเปิดทันที
    */
-  const deepLinkAppliedRef = useRef(false);
 
   /**
    * ป๊อปอัพ "ติดต่อแอดมิน" — ทางออกของลูกค้าหลังกดแจ้งเตือนสัญญาหมดอายุ
@@ -286,92 +280,96 @@ export default function SystemsPage() {
    * แค่เลือกคำให้ตรงกับสิ่งที่เซิร์ฟเวอร์ส่งกลับมา
    */
   const ownCompanyId = user?.companyId ?? null;
+  const hasActiveFilters = search.trim().length > 0 || companyIds.length > 0 || expiryFilters.length > 0;
   const emptyLabel = useMemo(() => {
+    if (hasActiveFilters) return t("noMatch");
     if (roleName !== "customer") return t("noRows");
     return ownCompanyId == null ? t("noCompany") : t("noRowsOwn");
-  }, [roleName, ownCompanyId, t]);
+  }, [hasActiveFilters, roleName, ownCompanyId, t]);
 
-  async function loadApps() {
-    try {
-      const result = await fetchSystemsApps();
-      // แอปที่ยังไม่มีข้อมูล**ไม่มีแถว**ในหน้านี้ — ไปเพิ่ม/แก้ชื่อได้ที่แท็บแอป
-      const list = result.data.filter((a) => a.companies.length > 0);
-      setApps(list);
+  const queryKey = useMemo(
+    () => JSON.stringify({ search: search.trim(), companyIds, expiryFilters, refreshVersion, token }),
+    [search, companyIds, expiryFilters, refreshVersion, token],
+  );
 
-      /**
-       * กดแจ้งเตือนสัญญามาที่นี่ → เปิดป๊อปอัพของ**คู่นั้น**ทันที (ครั้งเดียว) ·
-       * ใช้ `window.location.search` แทน `useSearchParams` เพื่อไม่ต้องห่อ
-       * Suspense รอบทั้งหน้า · ค่าผิด/คู่ที่ถูกลบไปแล้ว = ไม่เปิด แต่ยังล้าง URL
-       * ทิ้งอยู่ดี (กันไม่ให้รีเฟรชแล้วเด้งซ้ำ)
-       */
-      if (!deepLinkAppliedRef.current && typeof window !== "undefined") {
-        const params = new URLSearchParams(window.location.search);
-        const appId = Number(params.get("app"));
-        const companyId = Number(params.get("company"));
-        if (appId > 0 && companyId > 0 && Number.isInteger(appId) && Number.isInteger(companyId)) {
-          deepLinkAppliedRef.current = true;
-          const match = list.some(
-            (a) => a.id === appId && a.companies.some((c) => c.id === companyId),
+  const loadRows = useCallback(
+    async (targetPage: number) => {
+      if (deepLinkFocusRef.current === undefined) {
+        let focus: { focusAppId: number; focusCompanyId: number } | null = null;
+        if (typeof window !== "undefined") {
+          const params = new URLSearchParams(window.location.search);
+          const appId = Number(params.get("app"));
+          const companyId = Number(params.get("company"));
+          if (appId > 0 && companyId > 0 && Number.isInteger(appId) && Number.isInteger(companyId)) {
+            focus = { focusAppId: appId, focusCompanyId: companyId };
+            window.history.replaceState(null, "", window.location.pathname);
+          }
+        }
+        deepLinkFocusRef.current = focus;
+      }
+      const focus: { focusAppId?: number; focusCompanyId?: number } =
+        deepLinkFocusRef.current ?? {};
+
+      const requestKey = `${queryKey}|${targetPage}|${focus.focusAppId ?? ""}|${focus.focusCompanyId ?? ""}`;
+      if (inFlightRef.current === requestKey || loadedRowsRef.current.has(requestKey)) return;
+      inFlightRef.current = requestKey;
+      const seq = ++seqRef.current;
+      setTableLoading(true);
+      try {
+        const res = await fetchSystemsApps(targetPage, PAGE_SIZE, {
+          search: search.trim(),
+          companyIds,
+          expiry: expiryFilters,
+          ...focus,
+        });
+        if (seqRef.current !== seq) return;
+        loadedRowsRef.current.add(requestKey);
+        setPageRows(res.data);
+        setTotal(res.total);
+        setTotalPages(res.totalPages);
+        setAllApps(res.support.apps);
+        setCompanies(res.support.companies);
+        setUsedByRecord(new Map(res.support.usageCounts.map((item) => [item.recordId, item])));
+        setUsageStatus("ready");
+        if (res.page !== targetPage) setPage(res.page);
+
+        if (focus.focusAppId && focus.focusCompanyId) {
+          const match = res.data.find(
+            (row) => row.app.id === focus.focusAppId && row.link.id === focus.focusCompanyId,
           );
-          if (match) setDetailKey({ appId, companyId });
-          window.history.replaceState(null, "", window.location.pathname);
+          if (match) setDetailKey({ appId: match.app.id, companyId: match.link.id });
+        }
+      } catch {
+        loadedRowsRef.current.delete(requestKey);
+        // Keep existing rows on screen; avoid clearing on transient failure.
+      } finally {
+        if (seqRef.current === seq) {
+          setTableLoading(false);
+          setLoading(false);
+          inFlightRef.current = null;
         }
       }
-
-      // "ใช้ไป" รายรอบต้องรู้ `recordId` ของช่วงล่าสุดก่อน → ยิงตามหลังทันที
-      // (ปุ่มลองใหม่/หลังต่ออายุ-ซื้อ-ลบ ก็มาจากตรงนี้ เพราะทุกทางเรียก `loadApps`)
-      void loadUsage(latestRecordIds(list));
-    } catch {
-      // รายการเดิมยังอยู่บนจอ — ห้ามเคลียร์ทิ้งเพราะดึงไม่สำเร็จ
-    }
-  }
-
-  async function loadCompanies() {
-    try {
-      const result = await fetchCompanies();
-      setCompanies(result.data);
-    } catch {
-      // ฟอร์มจะโชว์ helper "ยังไม่มีบริษัทในระบบ" แทน
-    }
-  }
+    },
+    [queryKey, search, companyIds, expiryFilters],
+  );
 
   useEffect(() => {
-    // หน้า spinner ผูกกับ apps/companies เท่านั้น — ตัวเลข "ใช้ไป" ดึงตามหลัง
-    // (`loadApps()` ยิง `loadUsage()` เองทันทีที่รู้ `recordId` ของช่วงล่าสุด)
-    Promise.all([loadApps(), loadCompanies()]).finally(() => setLoading(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+    void loadRows(page);
+  }, [loadRows, page]);
 
-  /**
-   * ดึง "ชั่วโมงที่ใช้ไป" **รายรอบ** ของช่วงล่าสุดทุกคู่ — `GET /apps/usage-counts`
-   * (`periodUsedHours`) ยิงครั้งเดียวต่อการโหลด ไม่ใช่ต่อแถว · ล้มเหลวเองได้:
-   * คอลัมน์ "คงเหลือ" จะกลายเป็น `—` พร้อมปุ่มลองใหม่
-   */
-  async function loadUsage(recordIds: number[]) {
-    setUsageStatus("loading");
-    if (MA_DEDUCTION_PAUSED) {
-      // ปิดหัก → ไม่ยิง request เปล่า ๆ (`periodUsedOf()` คืน 0 ให้เอง)
-      setUsedByRecord(new Map());
-      setUsageStatus("ready");
-      return;
-    }
-    try {
-      const list = await fetchUsageCounts(recordIds);
-      setUsedByRecord(new Map(list.map((item) => [item.recordId, item])));
-      setUsageStatus("ready");
-    } catch {
-      setUsedByRecord(new Map());
-      setUsageStatus("error");
-    }
-  }
+  // Deleting/filtering the last row on the final page must not strand an empty page.
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
 
-  /**
-   * ปุ่ม "ลองใหม่" ใต้ตาราง — ยิง `loadUsage()` ซ้ำโดยไม่แตะตารางอื่น
-   * (ใช้ได้จริงตอนนี้ เพราะ `MA_DEDUCTION_PAUSED = false` มี request ให้พัง)
-   */
   function retryUsage() {
-    void loadUsage(latestRecordIds(apps));
+    setUsageStatus("ready");
   }
+
+  /** Reload current page (after mutations). */
+  const reloadRows = useCallback(() => {
+    setRefreshVersion((v) => v + 1);
+  }, []);
 
   function openAddApp() {
     setEditingRecord(null);
@@ -474,7 +472,7 @@ export default function SystemsPage() {
       notify(t("dataDeleted"));
       setDeleteTarget(null);
       // แถวสุดท้ายของแอปถูกลบ → แอปนั้นจะหายจากตารางเองหลังดึงใหม่
-      await loadApps();
+      reloadRows();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : t("genericError"), "error");
     }
@@ -505,9 +503,8 @@ export default function SystemsPage() {
       await deleteAppPeriod(undoTarget.appId, undoTarget.recordId);
       notify(t("undoSuccess"));
       setUndoTarget(null);
-      // ตาราง + "ใช้ไป"รายรอบ + ป๊อปอัพ detail derive จาก `apps` ทั้งหมด →
-      // ดึงใหม่แล้วช่วงก่อนหน้ากลับเป็น latest เอง (คอลัมน์/ชิป/ปุ่มตาม)
-      await loadApps();
+      // ดึงหน้าใหม่ — ช่วงก่อนหน้ากลับเป็น latest เอง (คอลัมน์/ชิป/ปุ่มตาม)
+      reloadRows();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : t("genericError"), "error");
     }
@@ -533,7 +530,7 @@ export default function SystemsPage() {
     try {
       await restoreAppContract(appId, recordId);
       notify(t("restoreContractSuccess"));
-      await loadApps();
+      reloadRows();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : t("genericError"), "error");
     }
@@ -558,73 +555,25 @@ export default function SystemsPage() {
           void restoreContract(target.appId, target.recordId);
         },
       });
-      await loadApps();
+      reloadRows();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : t("genericError"), "error");
     }
   }
 
   /**
-   * ตาราง = **1 แถวต่อ 1 คู่ แอป×บริษัท** — flatten ออกมาก่อน (1 คู่มีได้หลาย
-   * ช่วงเวลาหลัง migration 1812) แล้ว**เก็บเฉพาะช่วงล่าสุด** (`recordId` ใหญ่
-   * สุด = เพิ่มทีหลังสุด) ช่วงเก่าทั้งหมดยังอยู่ใน `app.companies` ให้ป๊อปอัพ
-   * รายละเอียดหยิบไปเป็น "ประวัติการต่ออายุ" โดยไม่ต้องดึงใหม่
-   *
-   * คีย์ด้วย `pairKey(appId, companyId)` — ตรงกับคีย์ของ map "ใช้ไป" ที่ใช้
-   * คำนวณคอลัมน์ "คงเหลือ" (คนละคีย์ = หักผิดคู่)
-   *
-   * แล้วค่อยกรอง/แบ่งหน้า (ของเดิม render ทุกแถวผ่าน `flatMap` ทำให้
-   * pagination ที่มีอยู่ไม่เคยมีผลจริง)
-   */
-  const rows = useMemo<SystemRow[]>(() => {
-    const latest = new Map<string, SystemRow>();
-    for (const app of apps) {
-      for (const link of app.companies) {
-        const key = pairKey(app.id, link.id);
-        const existing = latest.get(key);
-        // `>` ล้วน — แถวแรกที่เจอของคู่นั้นยังอยู่ แล้วค่อยแทนที่ด้วยช่วงใหม่กว่า
-        if (!existing || link.recordId > existing.link.recordId) {
-          latest.set(key, { app, link });
-        }
-      }
-    }
-    return [...latest.values()];
-  }, [apps]);
-
-  /**
-   * **แถวจริงของป๊อปอัพรายละเอียด** — หาจาก key (`appId` + `companyId`) ใน
-   * `apps` ชุดปัจจุบัน ไม่ใช่ snapshot ที่กดไว้: หลังต่ออายุ `loadApps()` ดึง
-   * ข้อมูลใหม่ → ป๊อปอัพเห็น**ช่วงใหม่ในประวัติ**ทันที · คู่ถูกลบไปแล้ว (แถว
-   * เดียวหาย) → คืน `null` → ป๊อปอัพปิดเอง ไม่ค้างข้อมูลที่ไม่มีจริง
-   *
-   * ต้องเลือก**ช่วงล่าสุด** = `recordId` มากสุด (กฎเดียวกับ `rows` ด้านบน) —
-   * **ห้ามใช้ `.find()`**: API คืน `app_companies` เรียง `id ASC` (เก่าสุดก่อน)
-   * การ์ดแรกที่เจอจึงเป็น "รอบที่ 1" ทำให้แท็บข้อมูลทั่วไป/ชิปหัวการ์ด/ปุ่ม
-   * ต่ออายุของป๊อปอัพ**ค้างอยู่กับช่วงที่หมดอายุไปแล้ว** ทั้งที่คู่นั้นมีช่วง
-   * ใหม่ที่ยังปกติอยู่ (และปุ่มต่ออายุจะ prefill วันที่จากช่วงเก่าที่ผ่านมาแล้ว)
+   * แถวปัจจุบันของป๊อปอัพรายละเอียด — derive จาก pageRows ที่โหลดจาก server
+   * หลัง mutation เรา reloadRows() จึงได้ข้อมูลใหม่ (ประวัติ/สถานะ/MA) ทันที
    */
   const detailRow = useMemo<SystemRow | null>(() => {
     if (!detailKey) return null;
-    const app = apps.find((a) => a.id === detailKey.appId);
-    if (!app) return null;
-    const link = app.companies
-      .filter((c) => c.id === detailKey.companyId)
-      .reduce<AppCompanyLink | undefined>(
-        (best, c) => (best === undefined || c.recordId > best.recordId ? c : best),
-        undefined,
-      );
-    return link ? { app, link } : null;
-  }, [apps, detailKey]);
+    return (
+      pageRows.find((r) => r.app.id === detailKey.appId && r.link.id === detailKey.companyId) ?? null
+    );
+  }, [pageRows, detailKey]);
 
   /**
    * เปิดกล่องติดต่อแอดมิน — มีทางเข้าเดียวคือปุ่มท้ายป๊อปอัพสัญญา
-   * (หลังกดแจ้งเตือนสัญญาหมดอายุ) · ส่ง `appId` ของสัญญานี้ไปด้วย → เห็นคน
-   * ของแอปนั้น (ถ้าแอดมินไม่ได้กำหนด → ตกมาคนระดับบริษัท)
-   * **เฉพาะ role `customer`** — กันซ้ำกับการส่ง prop แบบมีเงื่อนไขด้านล่าง
-   * (แอดมิน/สตาฟฟ์ไม่มีทางเปิดกล่องนี้)
-   * · ปิดป๊อปอัพสัญญาก่อนเสมอเพื่อไม่ให้เกิดป๊อปอัพซ้อน · fail-open:
-   * ดึงรายชื่อไม่ได้ = เปิดกล่องแล้วโชว์ข้อความ "ยังไม่มีข้อมูลติดต่อ..."
-   * ที่ `ContactCustomerDialog` มีอยู่แล้ว
    */
   function openContactAdmin() {
     if (roleName !== "customer") return;
@@ -639,87 +588,15 @@ export default function SystemsPage() {
   }
 
   /**
-   * รายชื่อบริษัทที่**มีข้อมูลจริง**ในตาราง (distinct จากแถวที่โหลดมา) — ไม่ยิง
-   * API เพิ่ม และกันไม่ให้ section "บริษัท" มีตัวเลือกที่กดแล้วได้ตารางว่าง
+   * ตัวเลือกบริษัทใน filter — ใช้รายชื่อบริษัททั้งหมด (stable ข้ามหน้า)
+   * โหมด server-pagination รอบแรกไม่แสดง count ต่อ option
    */
-  const companyList = useMemo(() => {
-    const seen = new Map<number, string>();
-    for (const { link } of rows) if (!seen.has(link.id)) seen.set(link.id, link.name);
-    return [...seen.entries()]
-      .map(([id, name]) => ({ id, name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [rows]);
-
-  /** กรองแบบ AND ทั้ง 3 เงื่อนไข — ค้นหาชื่อแอป**หรือ**ชื่อบริษัท (ไม่สนตัวพิมพ์) */
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return rows.filter(({ app, link }) => {
-      const matchesSearch =
-        !query ||
-        app.name.toLowerCase().includes(query) ||
-        link.name.toLowerCase().includes(query);
-      if (!matchesSearch) return false;
-      if (companyIds.length > 0 && !companyIds.includes(link.id)) return false;
-      if (
-        expiryFilters.length > 0 &&
-        !expiryFilters.some((value) => matchesExpiryFilter(link.expiryStatus, value))
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [rows, search, companyIds, expiryFilters]);
-
-  /**
-   * แบ่งหน้าแบบ `safePage` — รูปแบบเดียวกับหน้า `/labels` กัน pagination ชี้เกิน
-   * หน้าหลังลบแถวสุดท้ายหรือหลังตัวกรองแคบลง
-   *
-   * `totalPages = 1` เมื่อข้อมูลไม่เกิน `PAGE_SIZE` → แถบ pagination ซ่อนตัวเอง
-   * (กติกาอยู่ใน `components/pagination.tsx`: `if (totalPages <= 1) return null`)
-   */
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const safePage = Math.min(page, totalPages);
-  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
-
-  /**
-   * จำนวน filter ที่เปิดใช้งาน — **ตัวเลขเดียว**ใช้ทั้ง badge บนปุ่ม trigger และ
-   * chip ที่หัว popover (ส่งเข้า `selectedCount` ให้สองจุดตรงกันเป๊ะ) · ค้นหา = นับ 1
-   * เหมือนที่ `activeFilterCount()` ของ `/reports` ทำ
-   */
-  const totalSelected =
-    companyIds.length + expiryFilters.length + (search.trim() ? 1 : 0);
-
-  /**
-   * หน้านี้โหลดข้อมูลครบอยู่แล้ว (ไม่มี pagination ฝั่ง server) — count ต่อตัวเลือก
-   * จึงนับจากชุดแถวเดียวกับที่ตารางใช้ได้ตรงเป๊ะ ไม่ต้องยิง API เพิ่ม
-   */
-  const matchesSearch = useCallback(
-    ({ app, link }: (typeof rows)[number], term = search.trim().toLowerCase()) =>
-      !term || app.name.toLowerCase().includes(term) || link.name.toLowerCase().includes(term),
-    [search],
+  const companyList = useMemo(
+    () => [...companies].map((c) => ({ id: c.id, name: c.name })).sort((a, b) => a.name.localeCompare(b.name)),
+    [companies],
   );
-  const systemCounts = useMemo(() => {
-    const company: Record<string, number> = {};
-    for (const { id } of companyList) {
-      company[String(id)] = rows.filter(
-        (row) =>
-          matchesSearch(row) &&
-          (expiryFilters.length === 0 ||
-            expiryFilters.some((v) => matchesExpiryFilter(row.link.expiryStatus, v))) &&
-          row.link.id === id,
-      ).length;
-    }
-    const expiry: Record<string, number> = {};
-    for (const value of EXPIRY_FILTERS) {
-      expiry[value] = rows.filter(
-        (row) =>
-          matchesSearch(row) &&
-          (companyIds.length === 0 || companyIds.includes(row.link.id)) &&
-          matchesExpiryFilter(row.link.expiryStatus, value),
-      ).length;
-    }
-    return { company, expiry };
-  }, [rows, companyList, matchesSearch, expiryFilters, companyIds]);
+
+  const totalSelected = companyIds.length + expiryFilters.length + (search.trim() ? 1 : 0);
   /** กด tick = กรองทันที (ตารางกรองใน memory อยู่แล้ว) */
   function toggleCompany(id: number) {
     setCompanyIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -746,7 +623,6 @@ export default function SystemsPage() {
     label: company.name,
     checked: companyIds.includes(company.id),
     onToggle: () => toggleCompany(company.id),
-    count: systemCounts.company[String(company.id)],
     start: <BusinessIcon sx={{ fontSize: 16, flexShrink: 0, color: "warning.main" }} />,
   }));
 
@@ -755,7 +631,6 @@ export default function SystemsPage() {
     label: t(EXPIRY_FILTER_LABEL[value]),
     checked: expiryFilters.includes(value),
     onToggle: () => toggleExpiry(value),
-    count: systemCounts.expiry[value],
     start: (
       <ScheduleIcon sx={{ fontSize: 16, flexShrink: 0, color: EXPIRY_FILTER_COLOR[value] }} />
     ),
@@ -1090,7 +965,7 @@ export default function SystemsPage() {
                 <DataTableRow>
                   <DataTableCell colSpan={8}>
                     <Typography variant="caption" color="text.disabled">
-                      {apps.length === 0 ? emptyLabel : t("noMatch")}
+                      {emptyLabel}
                     </Typography>
                   </DataTableCell>
                 </DataTableRow>
@@ -1117,9 +992,9 @@ export default function SystemsPage() {
           {/* ข้อมูลไม่เกิน 1 หน้า (≤ 10 แถวหลังกรอง) → component คืน `null` เอง
               จึงไม่มีแถบ pagination ให้เห็น — แบบเดียวกับหน้า /labels */}
           <Pagination
-            page={safePage}
+            page={page}
             totalPages={totalPages}
-            total={filtered.length}
+            total={total}
             limit={PAGE_SIZE}
             onPageChange={setPage}
           />
@@ -1129,9 +1004,9 @@ export default function SystemsPage() {
           open={appDialogOpen}
           record={editingRecord}
           companies={companies}
-          existingApps={apps}
+          existingApps={allApps}
           onClose={() => setAppDialogOpen(false)}
-          onSaved={loadApps}
+          onSaved={reloadRows}
         />
 
         {/* ป๊อปอัพรายละเอียด — การ์ดใบเดียวครอบทั้ง 2 แท็บ (หัว + เนื้อหา + ปุ่มต่ออายุ)
@@ -1141,6 +1016,7 @@ export default function SystemsPage() {
         <SystemDetailDialog
           open={Boolean(detailRow)}
           record={detailRow}
+          usageCounts={Array.from(usedByRecord.values())}
           canRenew={detailRow ? canRenew(detailRow) : false}
           onRenew={() => {
             // **ไม่ปิด** ป๊อปอัพรายละเอียด — เปิดฟอร์มต่ออายุทับไว้ พอบันทึกเสร็จ
@@ -1198,7 +1074,7 @@ export default function SystemsPage() {
           used={renewUsage.used}
           usageStatus={renewUsage.status}
           onClose={() => setRenewingRecord(null)}
-          onSaved={loadApps}
+          onSaved={reloadRows}
         />
 
         {/* ฟอร์มซื้อชั่วโมง — **mount ท้ายสุด = อยู่บนสุด** (เหตุผล z-index เดียวกับ
@@ -1212,7 +1088,7 @@ export default function SystemsPage() {
           used={buyUsage.used}
           usageStatus={buyUsage.status}
           onClose={() => setBuyingRecord(null)}
-          onSaved={loadApps}
+          onSaved={reloadRows}
         />
 
         {/* ยืนยันการ **ลบทั้งคู่** (ทุกช่วงของ แอป×บริษัท) — ข้อความคนละ key กับ

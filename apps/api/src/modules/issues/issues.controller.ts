@@ -176,9 +176,11 @@ export class IssuesController {
 
   @Get("issues/trash")
   @Permissions("issue.trash.view")
-  findTrashed(@CurrentUser() user: AuthUser) {
+  findTrashed(@Query() query: IssueListQuery, @CurrentUser() user: AuthUser) {
     // scope = เดียวกับ list — ไม่งั้นรายการโชว์ทุกใบแต่เปิดดูไม่ได้ (ดู findAllDeleted)
-    return this.issues.findAllDeleted(user);
+    // page/limit/search = ชุดเดียวกับ `/issues` → กล่อง "ยกเลิก" ใช้ Pagination
+    // ตัวเดียวกับมุมมองตารางและค้นหาทั้งถัง ไม่ใช่แค่หน้าที่โหลดอยู่
+    return this.issues.findAllDeleted(user, normalizePagination(query), query.search);
   }
 
   // before `issues/:id` — otherwise `move-policy` would be parsed as an id
@@ -254,6 +256,15 @@ export class IssuesController {
 
 
 
+
+  // Recycle-bin "ลบถาวร": a trashed card is removed from the DB for good.
+  // Registered before `issues/:id`; the service re-checks "in trash" + the
+  // same per-row scope as GET /issues/trash, so this is not a live-card delete.
+  @Delete("issues/:id/permanent")
+  @Permissions("issue.delete")
+  permanentDelete(@Param("id", ParseIntPipe) id: number, @CurrentUser() user: AuthUser) {
+    return this.issues.permanentDelete(id, user);
+  }
 
   @Delete("issues/:id")
   @Permissions("issue.delete")

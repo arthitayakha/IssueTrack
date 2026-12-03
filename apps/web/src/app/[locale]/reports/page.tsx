@@ -29,6 +29,7 @@ import {
   fetchAllReportRows,
   fetchAssigneeTasks,
   fetchReportRows,
+  loadCompanyReportData,
   loadFilterOptions,
   EMPTY_FILTER_OPTIONS,
   paginate,
@@ -346,9 +347,14 @@ function ReportsScreen() {
    * ทั้งที่ยังดึงสัญญาไม่เสร็จ
    */
   const [contractsReady, setContractsReady] = useState(false);
+  const [optionsRequested, setOptionsRequested] = useState(false);
+  const requestFilterOptions = useCallback(() => setOptionsRequested(true), []);
 
   // reload (ปุ่ม "ลองใหม่" ตอน error) ต้องดึงสัญญาใหม่ด้วย — ไม่งั้นเพิ่มบริษัท/คู่ใหม่แล้ว retry ไม่เห็น
   useEffect(() => {
+    // The company view has its own one-request aggregate load below. Other
+    // filter dictionaries are only needed after the filter is opened.
+    if (view === "company" || !optionsRequested) return;
     let cancelled = false;
     loadFilterOptions()
       .then((o) => {
@@ -362,7 +368,37 @@ function ReportsScreen() {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [reloadKey, view, optionsRequested]);
+
+  useEffect(() => {
+    if (view !== "company") {
+      setCompanyUsageLoaded(false);
+      return;
+    }
+    let cancelled = false;
+    setContractsReady(false);
+    loadCompanyReportData()
+      .then(({ appContracts, usageCounts }) => {
+        if (cancelled) return;
+        setOptions({ ...EMPTY_FILTER_OPTIONS, appContracts });
+        setDeductionCounts({
+          status: "ready",
+          byRecord: new Map(usageCounts.map((item) => [item.recordId, item])),
+        });
+        setCompanyUsageLoaded(true);
+        setContractsReady(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setOptions(EMPTY_FILTER_OPTIONS);
+        setDeductionCounts({ status: "error", byRecord: new Map() });
+        setCompanyUsageLoaded(false);
+        setContractsReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey, view]);
 
   /**
    * **จำนวนงานที่ถูกตัด + "ใช้ไป" ของทุกรอบในหน้านี้** — `GET /apps/usage-counts`
@@ -373,6 +409,7 @@ function ReportsScreen() {
     status: "loading" | "ready" | "error";
     byRecord: Map<number, UsageCount>;
   }>({ status: "loading", byRecord: new Map() });
+  const [companyUsageLoaded, setCompanyUsageLoaded] = useState(false);
 
   /**
    * view "company" — contract data, **rows built in the browser** from the
@@ -513,6 +550,7 @@ function ReportsScreen() {
       : "";
 
   useEffect(() => {
+    if (view === "company" && companyUsageLoaded) return;
     if (deductionIdsKey === "") {
       setDeductionCounts({ status: "loading", byRecord: new Map() });
       return;
@@ -536,7 +574,7 @@ function ReportsScreen() {
     return () => {
       cancelled = true;
     };
-  }, [deductionIdsKey]);
+  }, [companyUsageLoaded, deductionIdsKey, view]);
 
   // แถวที่กางต้องเป็นของหน้า/ตัวกรองปัจจุบันเสมอ — เปลี่ยน = ยุบ (เหมือน person detail)
   useEffect(() => {
@@ -1206,6 +1244,7 @@ function ReportsScreen() {
               onViewChange={changeView}
               filters={filters}
               onFiltersChange={changeFilters}
+              onFilterOpen={requestFilterOptions}
               options={options}
               onExportPdf={handleExportPdf}
               onExportCsv={handleExportCsv}

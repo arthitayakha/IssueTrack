@@ -54,7 +54,7 @@ export class NotificationsController {
    * Declared before the list route for readability; `count` is a static path,
    * so it can never be mistaken for a page/limit query.
    */
-  @Get("count")
+  @Get("notifications-count")
   count(@CurrentUser() user: AuthUser) {
     return this.notifications.count(Number(user.id));
   }

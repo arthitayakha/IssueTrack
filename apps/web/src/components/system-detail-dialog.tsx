@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   Box,
@@ -10,6 +10,7 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  Pagination,
   Tab,
   Table,
   TableBody,
@@ -20,8 +21,7 @@ import {
   Tabs,
   Typography,
 } from "@mui/material";
-import type { App, AppCompanyLink, UsageCount } from "@/lib/apps-api";
-import { fetchUsageCounts } from "@/lib/apps-api";
+import { fetchSystemHistory, type App, type AppCompanyLink, type UsageCount } from "@/lib/apps-api";
 import { periodUsedOf } from "@/lib/reports-api";
 import SystemDeductionsView, { type DeductionTarget } from "./system-deductions-view";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
@@ -84,6 +84,7 @@ export interface DetailRecord {
 export default function SystemDetailDialog({
   open,
   record,
+  usageCounts,
   /** false = แถวไม่เข้าเกณฑ์ต่ออายุ/ไม่มีสิทธิ์ → ซ่อนปุ่มท้ายการ์ด */
   canRenew,
   /** เปิดฟอร์มต่ออายุของคู่นี้ */
@@ -121,6 +122,7 @@ export default function SystemDetailDialog({
   open: boolean;
   /** null = ยังไม่ได้เลือกแถว ( Dialog ปิดอยู่ ) */
   record: DetailRecord | null;
+  usageCounts: UsageCount[];
   canRenew: boolean;
   onRenew: () => void;
   canBuyHours: boolean;
@@ -137,6 +139,12 @@ export default function SystemDetailDialog({
   const tn = useTranslations("Notifications");
   const locale = useLocale();
   const [tab, setTab] = useState(0);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyRows, setHistoryRows] = useState<AppCompanyLink[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyTotalPages, setHistoryTotalPages] = useState(0);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyUsage, setHistoryUsage] = useState<UsageCount[]>([]);
 
   /**
    * **มุมมอง "รายการงานที่ถูกตัด" ภายในป๊อปอัพนี้** — `null` = ดูตามแท็บปกติ ·
@@ -152,8 +160,10 @@ export default function SystemDetailDialog({
   const [deductionsTarget, setDeductionsTarget] = useState<DeductionTarget | null>(null);
 
   /** จำนวนรายการที่ถูกตัดของทุกรอบในคู่นี้ — ยิงครั้งเดียวตอนเปิดป๊อปอัพ */
-  const [counts, setCounts] = useState<Map<number, UsageCount> | null>(null);
-  const countsSeq = useRef(0);
+  const counts = useMemo(
+    () => new Map([...usageCounts, ...historyUsage].map((item) => [item.recordId, item])),
+    [usageCounts, historyUsage],
+  );
 
   /**
    * เปิดแถวใหม่ = กลับไปแท็บแรกเสมอ — ไม่งั้นปิดแถวที่ดูประวัติอยู่ แล้วเปิด
@@ -164,41 +174,39 @@ export default function SystemDetailDialog({
     if (open) {
       setTab(0);
       setDeductionsTarget(null);
+      setHistoryPage(1);
+      setHistoryRows([]);
+      setHistoryTotal(0);
+      setHistoryTotalPages(0);
+      setHistoryUsage([]);
     }
   }, [open, record?.link.recordId]);
+
+  useEffect(() => {
+    if (!open || !record || tab !== 1) return;
+    let cancelled = false;
+    setHistoryLoading(true);
+    void fetchSystemHistory(record.app.id, record.link.id, historyPage, 5)
+      .then((result) => {
+        if (cancelled) return;
+        setHistoryRows(result.data);
+        setHistoryTotal(result.total);
+        setHistoryTotalPages(result.totalPages);
+        setHistoryUsage(result.usageCounts);
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, record?.app.id, record?.link.id, historyPage, tab]);
 
   /**
    * `countKey` = recordIds ของทุกแถวในคู่นี้ — **primitive** จึงใช้เป็น dep ได้
    * โดยไม่ต้องพึ่ง object `record` ที่เปลี่ยน identity ทุก render (ไม่งั้นจะยิง
    * `GET /apps/usage-counts` ซ้ำไม่หยุด) · เปลี่ยนเมื่อคู่มีแถวใหม่/แถวถูกลบเท่านั้น
    */
-  const countKey = record
-    ? record.app.companies
-        .filter((row) => row.id === record.link.id)
-        .map((row) => row.recordId)
-        .join(",")
-    : "";
-
-  useEffect(() => {
-    if (!open || countKey === "") {
-      setCounts(null);
-      return;
-    }
-    const ids = countKey.split(",").map((value) => Number.parseInt(value, 10));
-    const mine = ++countsSeq.current;
-    setCounts(null);
-    fetchUsageCounts(ids)
-      .then((list) => {
-        if (mine !== countsSeq.current) return;
-        setCounts(new Map(list.map((item) => [item.recordId, item])));
-      })
-      .catch(() => {
-        if (mine !== countsSeq.current) return;
-        // fail-open: ดึงไม่ได้ → คอลัมน์โชว์ `—` ไม่ใช่ค้างที่ตัวโหลด ไม่ throw
-        setCounts(new Map());
-      });
-  }, [open, countKey]);
-
   /**
    * ค่าที่คำนวณจากแถวที่เลือก — `null` = ยังไม่มีแถว (เนื้อหาจะไม่ถูกอ่าน) ·
    * `onShowDeductions` = สลับป๊อปอัพเดิมเป็นมุมมอง `SystemDeductionsView`
@@ -209,6 +217,12 @@ export default function SystemDetailDialog({
         t,
         locale,
         counts,
+        historyRows,
+        historyTotal,
+        historyTotalPages,
+        historyPage,
+        historyLoading,
+        onHistoryPageChange: setHistoryPage,
         onShowDeductions: setDeductionsTarget,
         canUndo,
         onUndo,
@@ -488,6 +502,12 @@ function buildView(
      * ด้วย จึงไม่ต้องส่ง `used` ระดับคู่เข้ามาอีก (ดู `usedOf`)
      */
     counts: Map<number, UsageCount> | null;
+    historyRows: AppCompanyLink[];
+    historyTotal: number;
+    historyTotalPages: number;
+    historyPage: number;
+    historyLoading: boolean;
+    onHistoryPageChange: (page: number) => void;
     /** สลับป๊อปอัพเป็นมุมมอง `SystemDeductionsView` "รายการงานที่ถูกตัด" ของรอบที่กด */
     onShowDeductions: (target: DeductionTarget) => void;
     /** มีสิทธิ์ย้อนกลับ (`system.update` | `system.delete`) — ปุ่มในคอลัมน์สุดท้าย */
@@ -497,7 +517,20 @@ function buildView(
   },
 ): DetailView {
   const { app, link } = record;
-  const { t, locale, counts, onShowDeductions, canUndo, onUndo } = opts;
+  const {
+    t,
+    locale,
+    counts,
+    historyRows,
+    historyTotal,
+    historyTotalPages,
+    historyPage,
+    historyLoading,
+    onHistoryPageChange,
+    onShowDeductions,
+    canUndo,
+    onUndo,
+  } = opts;
 
   const caption = (text: string) => (
     <Typography variant="caption" color="text.disabled">
@@ -533,10 +566,7 @@ function buildView(
   const chip = expiryChipLabel(link.expiryStatus, daysLeftIso(link.expiresAt ?? ""));
 
   /** ทุกช่วงเวลาของ **คู่เดียวกัน** (`company_id` เท่ากัน) เรียงใหม่สุดก่อน */
-  const history = app.companies
-    .filter((c) => c.id === link.id)
-    .slice()
-    .sort((a, b) => b.recordId - a.recordId);
+  const history = historyRows;
 
   /**
    * **"รายการช่วงหมดอายุ"** — แถวจำลองที่สร้างตอนแสดงผล (ไม่มีแถวใน DB, ไม่ต้อง
@@ -701,9 +731,23 @@ function buildView(
         border: 1,
         borderColor: "divider",
         borderRadius: 1,
+        overflowX: "hidden",
       }}
     >
-      <Table size="small" stickyHeader>
+      <Table
+        size="small"
+        stickyHeader
+        sx={{
+          width: "100%",
+          tableLayout: "fixed",
+          "& .MuiTableCell-root": {
+            whiteSpace: "normal !important",
+            overflowWrap: "anywhere",
+            wordBreak: "break-word",
+            px: 0.75,
+          },
+        }}
+      >
         <TableHead>
           {/**
            * `whiteSpace: "nowrap"` — หัวคอลัมน์ทั้ง 9 **ต้องอยู่บรรทัดเดียว**
@@ -740,7 +784,7 @@ function buildView(
         <TableBody>
           {contractExpired && (
             <TableRow key="after-expiry" sx={{ bgcolor: "action.hover" }}>
-              <TableCell>{t("historyRoundValue", { n: history.length + 1 })}</TableCell>
+              <TableCell>{t("historyRoundValue", { n: historyTotal + 1 })}</TableCell>
               <TableCell>
                 <Chip
                   label={t("afterExpiry")}
@@ -766,7 +810,7 @@ function buildView(
                     onShowDeductions({
                       appId: app.id,
                       recordId: link.recordId,
-                      round: history.length + 1,
+                      round: historyTotal + 1,
                       expired: true,
                     })
                   }
@@ -800,7 +844,7 @@ function buildView(
              * ช่วงล่าสุด · `history` เรียงใหม่สุดก่อนอยู่แล้ว จึงลบ index จาก
              * ความยาวรวม
              */
-            const round = history.length - index;
+            const round = historyTotal - (historyPage - 1) * 5 - index;
             /** **ใช้ไปของรอบนั้น** (รายรอบ — แถวเพิ่งซื้อ = 0) + คงเหลือของรอบนั้น */
             const used = usedOf(row);
             const remaining = remainingOf(row);
@@ -900,7 +944,7 @@ function buildView(
                  * กดแล้วยัง**ยืนยันอีกชั้น**ที่หน้า `/systems` (คนละกล่องกับถังขยะ)
                  */}
                 <TableCell align="center" sx={{ whiteSpace: "nowrap" }}>
-                  {canUndo && history.length >= 2 && index === 0 && (
+                  {canUndo && historyTotal >= 2 && historyPage === 1 && index === 0 && (
                     <>
                       {used === 0 ? (
                         <Button
@@ -935,6 +979,20 @@ function buildView(
           })}
         </TableBody>
       </Table>
+      <Box sx={{ display: "flex", justifyContent: "center", py: 1, minHeight: 42 }}>
+        {historyLoading ? (
+          <Typography variant="caption" color="text.secondary">…</Typography>
+        ) : historyTotalPages > 1 ? (
+          <Pagination
+            count={historyTotalPages}
+            page={historyPage}
+            size="small"
+            onChange={(_, page) => onHistoryPageChange(page)}
+            showFirstButton
+            showLastButton
+          />
+        ) : null}
+      </Box>
     </TableContainer>
   );
 

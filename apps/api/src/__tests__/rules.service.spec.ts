@@ -510,30 +510,30 @@ describe("RulesService", () => {
 
     it("maps rows and pulls the rule name out of detail", async () => {
       const { service, activityLogs } = makeService();
-      activityLogs.findAndCount.mockResolvedValue(
+      activityLogs.findAndCount.mockResolvedValue([
         [
-          [
-            {
-              id: 1,
-              action: "rule.deleted",
-              entityId: 7,
-              detail: JSON.stringify({ ruleName: "Auto" }),
-              // name/role arrive through the `actor` join, not as columns
-              actor: { name: "aom", role: { name: "admin" } },
-              createdAt: new Date("2026-03-04T05:06:07.000Z"),
-            },
-            {
-              id: 2,
-              action: "rule.updated",
-              entityId: null,
-              detail: null,
-              actor: null,
-              createdAt: new Date("2026-03-04T05:06:08.000Z"),
-            },
-          ],
-          2,
+          {
+            id: 1,
+            action: "rule.deleted",
+            entityId: 7,
+            actorId: 1,
+            detail: JSON.stringify({ ruleName: "Auto" }),
+            // name/role arrive through the `actor` join, not as columns
+            actor: { id: 1, name: "aom", role: { name: "admin" } },
+            createdAt: new Date("2026-03-04T05:06:07.000Z"),
+          },
+          {
+            id: 2,
+            action: "rule.updated",
+            entityId: null,
+            actorId: null,
+            detail: null,
+            actor: null,
+            createdAt: new Date("2026-03-04T05:06:08.000Z"),
+          },
         ],
-      );
+        2,
+      ]);
 
       const page = await service.findActivity({});
 
@@ -543,12 +543,38 @@ describe("RulesService", () => {
         action: "rule.deleted",
         ruleId: 7,
         ruleName: "Auto",
+        actorId: 1,
         actorName: "aom",
         actorRole: "admin",
         createdAt: "2026-03-04T05:06:07.000Z",
       });
       // a row with no usable detail still reaches the page
-      expect(page.data[1]).toMatchObject({ ruleId: null, ruleName: null, actorName: null });
+      expect(page.data[1]).toMatchObject({
+        ruleId: null,
+        ruleName: null,
+        actorId: null,
+        actorName: null,
+      });
+    });
+
+    it("filters by action and actorId when valid", async () => {
+      const { service, activityLogs } = makeService();
+      activityLogs.findAndCount.mockResolvedValue([[], 0]);
+
+      await service.findActivity({ action: "rule.updated", actorId: "5" });
+      const where = activityLogs.findAndCount.mock.calls[0][0].where as {
+        action: string;
+        actorId: number;
+      };
+      expect(where.action).toBe("rule.updated");
+      expect(where.actorId).toBe(5);
+
+      await service.findActivity({ action: "not.allowed" });
+      const fallback = activityLogs.findAndCount.mock.calls[1][0].where as {
+        action: { type: string; value: string };
+      };
+      expect(fallback.action.type).toBe("like");
+      expect(fallback.action.value).toBe("rule.%");
     });
   });
 });

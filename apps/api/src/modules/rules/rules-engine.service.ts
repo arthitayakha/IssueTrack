@@ -1,6 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { IsNull, Repository } from "typeorm";
+import { In, IsNull, Repository } from "typeorm";
 import { getTriggerByKey, type RuleContext, type RuleOperator } from "@kanban/shared";
 import { Issue } from "../issues/entities/issue.entity";
 import { Comment } from "../comments/entities/comment.entity";
@@ -15,6 +15,7 @@ import { WorkSession } from "../work-sessions/entities/work-session.entity";
 import { AppCompany } from "../apps/entities/app-company.entity";
 import { NotificationsService } from "../notifications/notifications.service";
 import { daysBetween, toIsoDate, todayIso } from "../../common/dates";
+import { DONE_STATUS_ID } from "../../common/done-moves";
 import { Rule } from "./entities/rule.entity";
 
 /** Triggers the engine listens for — one per hook placed in the services. */
@@ -223,6 +224,35 @@ export class RulesEngineService {
   }
 
   /**
+   * Every label any `ma.* → issue.add_label` rule names, INCLUDING paused
+   * rules. Used when a card reaches เสร็จสิ้น: the label must be removed from
+   * the DB even if its rule has since been paused, otherwise it would stick
+   * around forever. No label name or id is hardcoded; fail-open on any error.
+   */
+  private async maRuleLabels(): Promise<Label[]> {
+    try {
+      const rules = await this.rules.find({
+        where: {
+          triggerKey: In(["ma.depleted", "ma.expired"]),
+          actionKey: "issue.add_label",
+        },
+      });
+      const ids = [
+        ...new Set(
+          rules
+            .map((rule) => Number(rule.actionConfig?.label))
+            .filter((id) => Number.isFinite(id) && id > 0),
+        ),
+      ];
+      if (ids.length === 0) return [];
+      return await this.labels.find({ where: { id: In(ids) } });
+    } catch (error) {
+      this.logger.warn(`ma label lookup failed: ${(error as Error).message}`);
+      return [];
+    }
+  }
+
+  /**
    * The label an active `ma.depleted → issue.add_label` rule names — the
    * single source of truth for which master-data label means "MA หมด" on a
    * card. Read at query time like `statusGates()`: creating/pausing/retargeting
@@ -269,10 +299,25 @@ export class RulesEngineService {
   }
 
   /**
+   * Has the pair's latest contract reached its due date? Same formula as
+   * `syncMaExpiredLabels` and `AppsService.isPeriodExpired` — the expiry day
+   * itself already counts as expired (`daysLeft <= 0`). Used to make the two
+   * MA labels MUTUALLY EXCLUSIVE: once the contract is over, "ชั่วโมง MA หมด"
+   * must go away, because buying hours is no longer the remedy (renewal is).
+   */
+  private isExpiredPair(link: AppCompany): boolean {
+    if (!link.expiresAt) return false;
+    return daysBetween(todayIso(), toIsoDate(link.expiresAt)) <= 0;
+  }
+
+  /**
    * Sync the "MA hours depleted" label on ONE card — called when its task type
-   * changes. The card carries the label while its pair is latched as depleted
-   * **and the card is not a bug**: clearing the task type (NULL) puts it back,
-   * switching to a bug takes it off. Never throws into an edit request.
+   * changes. The card carries the label while its pair is latched as depleted,
+   * the contract is NOT yet expired and the card is not a bug: clearing the
+   * task type (NULL) puts it back, switching to a bug or reaching the due date
+   * takes it off. An expired pair keeps only the "MA หมดอายุ" label, because
+   * buying hours is no longer possible there (renewal / cancellation is).
+   * Never throws into an edit request.
    */
   async syncMaDepletedLabel(issueId: number): Promise<void> {
     try {
@@ -284,9 +329,15 @@ export class RulesEngineService {
       });
       if (!issue || issue.deletedAt != null) return;
       let attach = false;
-      if (issue.appId != null && issue.customer?.companyId != null && issue.taskType !== "bug") {
+      // เสร็จสิ้น = งานปิด → ลบป้ายออกจาก DB จริง ไม่ใช่แค่ซ่อนบนบอร์ด
+      if (
+        issue.statusId !== DONE_STATUS_ID &&
+        issue.appId != null &&
+        issue.customer?.companyId != null &&
+        issue.taskType !== "bug"
+      ) {
         const pair = await this.latestPair(issue.appId, issue.customer.companyId);
-        attach = pair != null && pair.maNotifiedAt != null;
+        attach = pair != null && pair.maNotifiedAt != null && !this.isExpiredPair(pair);
       }
       await this.setCardLabel(issue, label, attach);
     } catch (error) {
@@ -295,10 +346,66 @@ export class RulesEngineService {
   }
 
   /**
+   * Single-card twin of `syncMaExpiredLabels()` — used when a card leaves
+   * เสร็จสิ้น so its own expiry label comes back without touching its siblings.
+   */
+  async syncMaExpiredLabel(issueId: number): Promise<void> {
+    try {
+      const label = await this.activeMaLabel("ma.expired");
+      if (!label) return;
+      const issue = await this.issues.findOne({
+        where: { id: issueId },
+        relations: ["labels", "customer"],
+      });
+      if (!issue || issue.deletedAt != null) return;
+      let attach = false;
+      if (
+        issue.statusId !== DONE_STATUS_ID &&
+        issue.appId != null &&
+        issue.customer?.companyId != null
+      ) {
+        const pair = await this.latestPair(issue.appId, issue.customer.companyId);
+        attach = pair != null && this.isExpiredPair(pair);
+      }
+      await this.setCardLabel(issue, label, attach);
+    } catch (error) {
+      this.logger.warn(`ma-expired label sync failed: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Move hook: a card that REACHES เสร็จสิ้น loses every `ma.*` label for real
+   * (issue_labels + the legacy label_id); leaving the column re-syncs them
+   * from the live rules. Called from manual drags AND `issue.move_status`.
+   * Fail-open and never throws into a move.
+   */
+  async syncMaLabelsOnStatus(issueId: number, statusId: number | null): Promise<void> {
+    try {
+      const issue = await this.issues.findOne({
+        where: { id: issueId },
+        relations: ["labels", "customer"],
+      });
+      if (!issue || issue.deletedAt != null) return;
+      if (statusId === DONE_STATUS_ID) {
+        for (const label of await this.maRuleLabels()) {
+          await this.setCardLabel(issue, label, false);
+        }
+        return;
+      }
+      await this.syncMaDepletedLabel(issueId);
+      await this.syncMaExpiredLabel(issueId);
+    } catch (error) {
+      this.logger.warn(`ma label status sync failed: ${(error as Error).message}`);
+    }
+  }
+
+  /**
    * Attach/detach the "MA hours depleted" label on every live card of every
    * pair — called when MA runs out (one pair) and when the rule is saved or
-   * enabled (all pairs). Bug cards are excluded; a pair that is no longer
-   * latched loses the label. Idempotent and fail-open, never throws.
+   * enabled (all pairs). Bug cards and EXPIRED pairs are excluded; a pair that
+   * is no longer latched loses the label. Idempotent and fail-open, never
+   * throws. An expired pair loses the label even while the latch is still set
+   * — the two MA labels must never appear together on one card.
    */
   async ensureMaDepletedLabels(filter?: {
     appId: number;
@@ -320,7 +427,9 @@ export class RulesEngineService {
       }
 
       for (const link of latest.values()) {
-        const depleted = link.maNotifiedAt != null;
+        // วันหมดอายุชนะ: once the contract is over the hours label is retired —
+        // the only remedy left is renewal (or cancelling the contract).
+        const depleted = link.maNotifiedAt != null && !this.isExpiredPair(link);
         const issues = await this.issues.find({
           where: { appId: link.appId, deletedAt: IsNull() },
           relations: ["labels", "customer"],
@@ -328,7 +437,14 @@ export class RulesEngineService {
         for (const issue of issues) {
           // a card belongs to ONE reporter company — don't tag the whole app
           if (issue.customer?.companyId !== link.companyId) continue;
-          await this.setCardLabel(issue, label, depleted && issue.taskType !== "bug");
+          // a finished card never carries an MA label — not even hidden on the
+          // board: it is removed from issue_labels by the move hook.
+          const done = issue.statusId === DONE_STATUS_ID;
+          await this.setCardLabel(
+            issue,
+            label,
+            !done && depleted && issue.taskType !== "bug",
+          );
         }
       }
       // a filtered pair can be gone entirely (holder deleted) — clear its cards
@@ -351,8 +467,10 @@ export class RulesEngineService {
    * Sync the "MA contract expired" label — SEPARATE from hours: it appears on
    * the expiry day (`daysLeft <= 0`) and stays until a RENEWAL moves the date;
    * buying hours copies the same dates and therefore cannot clear it. Called
-   * from the expiry sweep/reconcile and from the contract writes. Idempotent,
-   * fail-open, never throws.
+   * from the expiry sweep/reconcile and from the contract writes. An expired
+   * pair also has its "ชั่วโมง MA หมด" label removed here, so existing cards
+   * converge on ONE label without waiting for an admin to touch a rule.
+   * Idempotent, fail-open, never throws.
    */
   async syncMaExpiredLabels(filter?: {
     appId: number;
@@ -361,6 +479,7 @@ export class RulesEngineService {
     try {
       const label = await this.activeMaLabel("ma.expired");
       if (!label) return;
+      const depletedLabel = await this.activeMaLabel("ma.depleted");
 
       const links = await this.appCompanies.find(
         filter ? { where: { appId: filter.appId, companyId: filter.companyId } } : {},
@@ -374,15 +493,24 @@ export class RulesEngineService {
       }
 
       for (const link of latest.values()) {
-        const left = link.expiresAt ? daysBetween(todayIso(), toIsoDate(link.expiresAt)) : null;
-        const expired = left != null && left <= 0;
+        const expired = this.isExpiredPair(link);
         const issues = await this.issues.find({
           where: { appId: link.appId, deletedAt: IsNull() },
           relations: ["labels", "customer"],
         });
         for (const issue of issues) {
           if (issue.customer?.companyId !== link.companyId) continue;
-          await this.setCardLabel(issue, label, expired);
+          // เสร็จสิ้น = ป้ายถูกถอดจริงจาก move hook; กันไม่ให้ sweep / renew / buy
+          // เอากลับมาใส่การ์ดที่ปิดงานไปแล้ว
+          const done = issue.statusId === DONE_STATUS_ID;
+          await this.setCardLabel(issue, label, expired && !done);
+          // วันหมดอายุชนะ — never leave both MA labels on the same card. When
+          // the contract is renewed (`expired === false`) the hours label is
+          // left alone: the separate depleted sync decides whether it applies.
+          // A finished card drops BOTH.
+          if ((expired || done) && depletedLabel && depletedLabel.id !== label.id) {
+            await this.setCardLabel(issue, depletedLabel, false);
+          }
         }
       }
       if (filter && !latest.has(`${filter.appId}:${filter.companyId}`)) {
@@ -393,6 +521,9 @@ export class RulesEngineService {
         for (const issue of issues) {
           if (issue.customer?.companyId !== filter.companyId) continue;
           await this.setCardLabel(issue, label, false);
+          if (depletedLabel && depletedLabel.id !== label.id) {
+            await this.setCardLabel(issue, depletedLabel, false);
+          }
         }
       }
     } catch (error) {
@@ -726,6 +857,9 @@ export class RulesEngineService {
             statusName: status.name,
             actor: this.actorFrom(ctx),
           });
+          // same MA-label contract as a manual drag: finishing a card removes
+          // the labels from the DB; leaving เสร็จสิ้น syncs them back
+          void this.syncMaLabelsOnStatus(issueId, statusId);
         }
         return applied(`moved #${issueId} to status "${status.name}"`);
       }

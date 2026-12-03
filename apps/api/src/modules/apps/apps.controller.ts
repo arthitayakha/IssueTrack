@@ -246,8 +246,34 @@ export class AppsController {
     @CurrentUser() user: AuthUser,
     @Param("id", ParseIntPipe) id: number,
     @Param("recordId", ParseIntPipe) recordId: number,
+    @Query("page") page?: string,
+    @Query("limit") limit?: string,
   ) {
-    return this.maUsage.periodUsage(id, recordId, viewerScope(user, "own"));
+    return this.maUsage.periodUsage(
+      id,
+      recordId,
+      viewerScope(user, "own"),
+      Number.parseInt(page ?? "1", 10),
+      Number.parseInt(limit ?? "20", 10),
+    );
+  }
+
+  @Get(":id/companies/:companyId/periods")
+  @Permissions("system.view", "report.view")
+  historyPeriods(
+    @CurrentUser() user: AuthUser,
+    @Param("id", ParseIntPipe) id: number,
+    @Param("companyId", ParseIntPipe) companyId: number,
+    @Query("page") page?: string,
+    @Query("limit") limit?: string,
+  ) {
+    return this.apps.findSystemHistory(
+      id,
+      companyId,
+      Number.parseInt(page ?? "1", 10),
+      Number.parseInt(limit ?? "5", 10),
+      viewerScope(user, "own"),
+    );
   }
 
   @Patch(":id/active")

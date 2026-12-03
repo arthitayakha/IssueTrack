@@ -87,6 +87,26 @@ export interface App {
   issueCount: number;
 }
 
+/** 1 แถวในหน้า `/systems` = คู่ แอป×บริษัท (ช่วงล่าสุด) */
+export interface SystemRow {
+  app: App;
+  link: AppCompanyLink;
+}
+
+export interface SystemsSupport {
+  apps: App[];
+  companies: Company[];
+  usageCounts: UsageCount[];
+}
+
+export type SystemsResponse = PaginatedResponse<SystemRow> & {
+  support: SystemsSupport;
+};
+
+export type SystemHistoryResponse = PaginatedResponse<AppCompanyLink> & {
+  usageCounts: UsageCount[];
+};
+
 export interface Company {
   id: number;
   name: string;
@@ -114,12 +134,45 @@ export async function fetchApps(page = 1, limit = 100): Promise<PaginatedRespons
   return apiFetch<PaginatedResponse<App>>(`/apps?page=${page}&limit=${limit}`, {}, getToken());
 }
 
+export interface SystemsQuery {
+  search?: string;
+  companyIds?: number[];
+  expiry?: string[];
+  /** Deep-link: return the page containing this app×company pair. */
+  focusAppId?: number;
+  focusCompanyId?: number;
+}
+
 /**
- * `/systems` (ข้อมูลระบบ) อ่านผ่าน endpoint ของตัวเอง — กันด้้วย `system.view`
- * ให้หน้าแยกสิทธิ์จากแท็บแอปใน `/master-data` ได้ (payload เดียวกับ GET /apps)
+ * `/systems` (ข้อมูลระบบ) — server-side row pagination (10 rows/page like board table).
+ * One row = latest period of one app×company pair.
  */
-export async function fetchSystemsApps(page = 1, limit = 100): Promise<PaginatedResponse<App>> {
-  return apiFetch<PaginatedResponse<App>>(`/systems?page=${page}&limit=${limit}`, {}, getToken());
+export async function fetchSystemsApps(
+  page = 1,
+  limit = 10,
+  query: SystemsQuery = {},
+): Promise<SystemsResponse> {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const search = query.search?.trim();
+  if (search) params.set("search", search);
+  if (query.companyIds && query.companyIds.length > 0) params.set("companyIds", query.companyIds.join(","));
+  if (query.expiry && query.expiry.length > 0) params.set("expiry", query.expiry.join(","));
+  if (query.focusAppId) params.set("focusAppId", String(query.focusAppId));
+  if (query.focusCompanyId) params.set("focusCompanyId", String(query.focusCompanyId));
+  return apiFetch<SystemsResponse>(`/systems?${params.toString()}`, {}, getToken());
+}
+
+export async function fetchSystemHistory(
+  appId: number,
+  companyId: number,
+  page = 1,
+  limit = 5,
+): Promise<SystemHistoryResponse> {
+  return apiFetch<SystemHistoryResponse>(
+    `/apps/${appId}/companies/${companyId}/periods?page=${page}&limit=${limit}`,
+    {},
+    getToken(),
+  );
 }
 
 /** `GET /companies` เปิดให้ทุกคนที่ล็อกอิน — ฟอร์มแอปต้องใช้รายการนี้ แม้ไม่มีสิทธิ์ดูแท็บบริษัท */
@@ -355,6 +408,12 @@ export interface PeriodUsage {
   afterExpiryCount?: number;
   /** รายการหลังหมดอายุ (ไม่ตัด MA) */
   afterExpiryIssues?: PeriodIssue[];
+  listedPage?: number;
+  listedLimit?: number;
+  listedTotalPages?: number;
+  afterExpiryPage?: number;
+  afterExpiryLimit?: number;
+  afterExpiryTotalPages?: number;
 }
 
 /**
@@ -444,9 +503,11 @@ export type DeductionState =
 export async function fetchPeriodUsage(
   appId: number,
   recordId: number,
+  page = 1,
+  limit = 20,
 ): Promise<PeriodUsage> {
   return apiFetch<PeriodUsage>(
-    `/apps/${appId}/companies/${recordId}/usage`,
+    `/apps/${appId}/companies/${recordId}/usage?page=${page}&limit=${limit}`,
     {},
     getToken(),
   );

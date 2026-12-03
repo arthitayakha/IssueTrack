@@ -218,6 +218,63 @@ async findAll(
 }
 
 /**
+ * ONE search box serves every issue list — the board views (server-side)
+ * and the recycle bin (now server-side too so its pages are correct). It
+ * must find a card by ANYTHING the user can see: issue number/id, every
+ * text field, status/priority/category/app/labels, reporter/programmer/
+ * company names, task type and dates. The extra joins are all many-to-one
+ * (apart from `labels`, which is either already joined by the caller or
+ * added here), so `getCount()`/DISTINCT stay exact.
+ *
+ * `labelAliasesJoined` avoids a duplicate `labels`/`label` alias when the
+ * recycle bin already selected them for its response; `trashFields` adds
+ * the two trash-only columns (who cancelled it, when).
+ */
+private applyIssueSearch(
+  qb: SelectQueryBuilder<Issue>,
+  search: string | undefined,
+  options: { labelAliasesJoined?: boolean; trashFields?: boolean } = {},
+): void {
+  if (!search || !search.trim()) return;
+  if (!options.labelAliasesJoined) {
+    qb.leftJoin("issue.labels", "labels").leftJoin("issue.label", "label");
+  }
+  qb.leftJoin("issue.status", "searchStatus")
+    .leftJoin("issue.priority", "searchPriority")
+    .leftJoin("issue.category", "searchCategory")
+    .leftJoin("issue.app", "searchApp")
+    .leftJoin("issue.programmer", "searchProgrammer")
+    .leftJoin("issue.customer", "searchCustomer")
+    .leftJoin("searchCustomer.company", "searchCustomerCompany");
+  const parts = [
+    "issue.title ILIKE :q",
+    "issue.description ILIKE :q",
+    "issue.analysis_cause ILIKE :q",
+    "issue.resolution ILIKE :q",
+    "issue.issue_number ILIKE :q",
+    "CAST(issue.id AS TEXT) ILIKE :q",
+    "issue.custom_category ILIKE :q",
+    "issue.task_type ILIKE :q",
+    "labels.name ILIKE :q",
+    "label.name ILIKE :q",
+    "searchStatus.name ILIKE :q",
+    "searchPriority.name ILIKE :q",
+    "searchCategory.name ILIKE :q",
+    "searchApp.name ILIKE :q",
+    "searchProgrammer.name ILIKE :q",
+    "searchCustomer.name ILIKE :q",
+    "searchCustomerCompany.name ILIKE :q",
+    "CAST(issue.created_at AS TEXT) ILIKE :q",
+    "CAST(issue.updated_at AS TEXT) ILIKE :q",
+    "CAST(issue.status_changed_at AS TEXT) ILIKE :q",
+  ];
+  if (options.trashFields) {
+    parts.push("deletedByUser.name ILIKE :q", "CAST(issue.deleted_at AS TEXT) ILIKE :q");
+  }
+  qb.andWhere(`(${parts.join(" OR ")})`, { q: `%${search.trim()}%` });
+}
+
+/**
  * The WHERE/JOIN/SORT half of `findAll`, extracted so the grouped count
  * endpoint can reuse it byte-for-byte. No pagination happens here.
  */
@@ -258,53 +315,7 @@ private async buildFindAllQuery(
       );
     }
 
-    if (search && search.trim()) {
-      /**
-       * ONE search box serves every board view (columns send the term to this
-       * query; the table/folder mirror the same fields in memory), so it must
-       * find a card by ANYTHING the user can see: issue number/id, every text
-       * field, status/priority/category/app/labels, reporter/programmer/company
-       * names, task type and dates. The extra joins are all many-to-one (the
-       * only to-many, `labels`, was already here), so they never multiply rows
-       * and `getCount()`/DISTINCT stay exact.
-       */
-      qb.leftJoin("issue.labels", "labels")
-        .leftJoin("issue.label", "label")
-        .leftJoin("issue.status", "searchStatus")
-        .leftJoin("issue.priority", "searchPriority")
-        .leftJoin("issue.category", "searchCategory")
-        .leftJoin("issue.app", "searchApp")
-        .leftJoin("issue.programmer", "searchProgrammer")
-        .leftJoin("issue.customer", "searchCustomer")
-        .leftJoin("searchCustomer.company", "searchCustomerCompany");
-      qb.andWhere(
-        "(" +
-          [
-            "issue.title ILIKE :q",
-            "issue.description ILIKE :q",
-            "issue.analysis_cause ILIKE :q",
-            "issue.resolution ILIKE :q",
-            "issue.issue_number ILIKE :q",
-            "CAST(issue.id AS TEXT) ILIKE :q",
-            "issue.custom_category ILIKE :q",
-            "issue.task_type ILIKE :q",
-            "labels.name ILIKE :q",
-            "label.name ILIKE :q",
-            "searchStatus.name ILIKE :q",
-            "searchPriority.name ILIKE :q",
-            "searchCategory.name ILIKE :q",
-            "searchApp.name ILIKE :q",
-            "searchProgrammer.name ILIKE :q",
-            "searchCustomer.name ILIKE :q",
-            "searchCustomerCompany.name ILIKE :q",
-            "CAST(issue.created_at AS TEXT) ILIKE :q",
-            "CAST(issue.updated_at AS TEXT) ILIKE :q",
-            "CAST(issue.status_changed_at AS TEXT) ILIKE :q",
-          ].join(" OR ") +
-          ")",
-        { q: `%${search.trim()}%` },
-      );
-    }
+    this.applyIssueSearch(qb, search);
 
     if (filters.priorityIds && filters.priorityIds.length > 0) {
       qb.andWhere(
@@ -477,7 +488,7 @@ private async buildFindAllQuery(
           filters.maDepleted
             ? this.rulesEngine.maDepletedLabel().catch(() => null)
             : Promise.resolve(null),
-          filters.maExpired || filters.expiring
+          filters.maDepleted || filters.maExpired || filters.expiring
             ? this.apps.daysLeftForPairs(pairs).catch(() => new Map<string, number>())
             : Promise.resolve(new Map<string, number>()),
         ]);
@@ -485,13 +496,16 @@ private async buildFindAllQuery(
           .filter((row) => {
             const key = `${row.appId}:${row.companyId}`;
             const left = daysLeft.get(key);
-            // "ชั่วโมง MA หมด" still needs the latch AND a live label rule —
-            // the same two things that draw the chip on the card.
+            // The expiry day itself already counts as expired. วันหมดอายุชนะ:
+            // an expired pair MUST NOT match "ชั่วโมง MA หมด" — buying hours is
+            // impossible there, so no card can carry that label either.
+            const expired = left != null && left <= 0;
+            // "ชั่วโมง MA หมด" needs the latch AND a live label rule AND a
+            // contract that has not reached its due date.
             const depletedHit =
-              filters.maDepleted && depletedLabel != null && depleted.has(key);
-            // "MA หมดอายุ" is JUST the due date (the rule only draws a label):
-            // the expiry day itself counts as expired (`isPeriodExpired` too).
-            const expiredHit = filters.maExpired && left != null && left <= 0;
+              filters.maDepleted && !expired && depletedLabel != null && depleted.has(key);
+            // "MA หมดอายุ" is JUST the due date (the rule only draws a label).
+            const expiredHit = filters.maExpired && expired;
             // "ใกล้หมดอายุ (1–7 วัน)" — done cards never carry the red border.
             const expiringHit =
               filters.expiring &&
@@ -671,8 +685,16 @@ private async buildFindAllQuery(
           order,
           maExpiredFlags[idx],
           daysLeftByPair.get(`${i.appId}:${i.customer?.companyId}`),
-          maDepletedPairs.has(`${i.appId}:${i.customer?.companyId}`) ? maDepletedLabel : null,
-          maExpiredFlags[idx] ? maExpiredLabel : null,
+          // วันหมดอายุชนะ — the hours chip is suppressed whenever this card's
+          // contract is expired, even if the depletion latch is still set.
+          // A finished card carries NO MA chips (the labels were deleted from
+          // the DB on the move into เสร็จสิ้น).
+          i.statusId !== DONE_STATUS_ID &&
+          !maExpiredFlags[idx] &&
+          maDepletedPairs.has(`${i.appId}:${i.customer?.companyId}`)
+            ? maDepletedLabel
+            : null,
+          i.statusId !== DONE_STATUS_ID && maExpiredFlags[idx] ? maExpiredLabel : null,
         ),
       ),
     );
@@ -857,7 +879,11 @@ private async buildFindAllQuery(
       undefined,
       maExpired,
       undefined,
-      maDepletedPairs.has(key) ? maDepletedLabel : null,
+      // วันหมดอายุชนะ — same precedence as the list response and the DB sync.
+      // A finished card has no MA labels at all.
+      issue.statusId !== DONE_STATUS_ID && !maExpired && maDepletedPairs.has(key)
+        ? maDepletedLabel
+        : null,
     );
   }
 
@@ -1362,6 +1388,10 @@ private async buildFindAllQuery(
       void this.maUsage.checkAndNotify(issue);
     }
 
+    // เสร็จสิ้น = ลบป้าย MA ออกจาก DB จริง (ไม่ใช่แค่ซ่อนบนบอร์ด): การลากมือ
+    // ต้องตรงกับกฎ `issue.move_status` · ออกจากคอลัมน์นี้ป้ายจะติดกลับตามเงื่อนไข
+    void this.rulesEngine.syncMaLabelsOnStatus(id, statusId);
+
     const updated = await this.issues.findOne({ where: { id }, relations: ISSUE_DETAIL_RELATIONS });
     return this.toResponse(updated ?? issue);
   }
@@ -1599,6 +1629,34 @@ private async buildFindAllQuery(
     return first != null ? [first] : [];
   }
 
+  /**
+   * Hard-delete a row. Attachment FILES have to go before the cascade drops
+   * their rows; `work_sessions` has no ON DELETE CASCADE in this DB, and
+   * `activity_logs` has no FK at all, so both are cleaned explicitly. Shared by
+   * the customer's "ลบ" and the recycle bin's "ลบถาวร" — neither writes a bell
+   * or activity row, since every one would point at a removed card.
+   */
+  private async hardDeleteIssue(id: number): Promise<void> {
+    await this.attachments.removeAllForIssue(id);
+    await this.issues.manager.transaction(async (manager) => {
+      await manager.getRepository(WorkSession).delete({ issueId: id });
+      await manager.getRepository(ActivityLog).delete({
+        entityId: id,
+        action: In([
+          "card.created",
+          "card.edited",
+          "card.moved",
+          "card.unlocked",
+          "card.assigned",
+          "card.deleted",
+          "card.restored",
+          "comment.created",
+        ]),
+      });
+      await manager.getRepository(Issue).delete({ id });
+    });
+  }
+
   async remove(id: number, actor?: ActorInfo | null) {
     const issue = await this.issues.findOne({
       where: { id },
@@ -1624,28 +1682,7 @@ private async buildFindAllQuery(
     }
 
     if (isCustomer) {
-      // Permanent delete. Attachment FILES have to go before the cascade drops
-      // their rows; `work_sessions` has no ON DELETE CASCADE in this DB, and
-      // `activity_logs` has no FK at all, so both are cleaned explicitly.
-      await this.attachments.removeAllForIssue(id);
-      await this.issues.manager.transaction(async (manager) => {
-        await manager.getRepository(WorkSession).delete({ issueId: id });
-        await manager.getRepository(ActivityLog).delete({
-          entityId: id,
-          action: In([
-            "card.created",
-            "card.edited",
-            "card.moved",
-            "card.unlocked",
-            "card.assigned",
-            "card.deleted",
-            "card.restored",
-            "comment.created",
-          ]),
-        });
-        await manager.getRepository(Issue).delete({ id });
-      });
-      // no bell / activity row: every one of them would point at a deleted card
+      await this.hardDeleteIssue(id);
       return { deleted: true, permanent: true };
     }
 
@@ -1698,11 +1735,41 @@ private async buildFindAllQuery(
   }
 
   /**
+   * Recycle bin "ลบถาวร" — removes a trashed card from the database for good.
+   * Only rows actually in the trash may go (a live card must use `remove()`),
+   * and the per-row scope is the SAME as `GET /issues/trash` / `assertIssueVisible`
+   * so the button cannot be used to guess another user's issue id (404).
+   * Cleanup is shared with the customer's permanent delete — no notification
+   * or activity row, since every one would point at a removed card.
+   */
+  async permanentDelete(id: number, user?: AuthUser | null) {
+    const issue = await this.issues.findOne({
+      where: { id },
+      withDeleted: true,
+    });
+    if (!issue || !issue.deletedAt) {
+      throw new NotFoundException(`Issue ${id} not found in trash`);
+    }
+    await assertIssueVisible(issue, this.permissions, user);
+    await this.hardDeleteIssue(id);
+    return { deleted: true, permanent: true };
+  }
+
+  /**
    * รายการยกเลิก (ถังขยะ) — **กรอบเดียวกับ list**: ไม่มี `issue.all.view`
    * = เห็นเฉพาะงานตัวเอง ไม่งั้น list กับ detail จะขัดกัน (รายการโชว์ทุกใบ
    * แต่เปิดดูไม่ได้) และการมีอยู่/หัวข้องานคนอื่นก็รั่วทางนี้ด้วย
+   *
+   * ตอนนี้แบ่งหน้า + ค้นหาฝั่งเซิร์ฟเวอร์เหมือน `findAll()` (กล่อง "ยกเลิก"
+   * ใช้แถบ `Pagination` ตัวเดียวกับมุมมองตาราง) — shape `{data,total,page,
+   * limit,totalPages}` เหมือน `/issues` ทุกประการ, ค้นหาครอบทั้งถังไม่ใช่
+   * เฉพาะหน้าที่โหลดอยู่ และ `toResponse()` เรียกแค่แถวในหน้านั้น
    */
-  async findAllDeleted(user?: AuthUser) {
+  async findAllDeleted(
+    user: AuthUser | undefined,
+    params: PaginationParams,
+    search?: string,
+  ) {
     const qb = this.issues
       .createQueryBuilder("issue")
       .where("issue.deleted_at IS NOT NULL")
@@ -1715,7 +1782,10 @@ private async buildFindAllQuery(
       .leftJoinAndSelect("issue.customer", "customer")
       .leftJoinAndSelect("customer.company", "customerCompany")
       .leftJoinAndSelect("issue.deletedByUser", "deletedByUser")
-      .orderBy("issue.deletedAt", "DESC");
+      // id = tie-break decides the page boundary when two cards are trashed
+      // at the same instant — without it a reload could shuffle them
+      .orderBy("issue.deletedAt", "DESC")
+      .addOrderBy("issue.id", "DESC");
     const canViewAll = await canViewAllIssues(this.permissions, user);
     if (user && !canViewAll) {
       qb.andWhere(
@@ -1723,11 +1793,22 @@ private async buildFindAllQuery(
         { uid: Number(user.id) },
       );
     }
-    const issues = await qb.getMany();
+    // same helper as the board's list — the trash adds only who/when it was
+    // cancelled; `labels`/`label` are already selected above (no duplicate alias)
+    this.applyIssueSearch(qb, search, { labelAliasesJoined: true, trashFields: true });
+    const total = await qb.clone().getCount();
+    // same shape/defaults as `finishFindAll` (`totalPages` >= 1 so the
+    // Pagination component never divides by zero)
+    const totalPages = Math.max(1, Math.ceil(total / params.limit));
+    const start = (params.page - 1) * params.limit;
+    if (start >= total) {
+      return { data: [], total, page: params.page, limit: params.limit, totalPages };
+    }
+    const issues = await qb.offset(start).limit(params.limit).getMany();
     // one rules query for the whole trash page (see `toResponse`)
     const gates = await this.rulesEngine.statusGates(issues.map((i) => i.statusId ?? null));
     const order = await this.fieldOrder(gates);
-    return Promise.all(
+    const data = await Promise.all(
       issues.map(async (i) => ({
         ...(await this.toResponse(i, gates, order)),
         deletedAt: i.deletedAt,
@@ -1735,6 +1816,7 @@ private async buildFindAllQuery(
         deletedByName: i.deletedByUser?.name ?? null,
       })),
     );
+    return { data, total, page: params.page, limit: params.limit, totalPages };
   }
 
   private async generateIssueNumber(): Promise<string> {

@@ -26,18 +26,46 @@ export class RulesController {
 
   @Get()
   @Permissions("automation.view")
-  findAll() {
+  findAll(
+    @Query()
+    query: {
+      page?: string;
+      limit?: string;
+      isActive?: string;
+      search?: string;
+      category?: string;
+      actionKey?: string;
+    },
+  ) {
+    if (query.page !== undefined || query.limit !== undefined || query.isActive !== undefined || query.search !== undefined || query.category !== undefined || query.actionKey !== undefined) {
+      return this.rules.findPage(query);
+    }
     return this.rules.findAll();
   }
 
-  // audit trail (who created/edited/deleted rules) — optional date range for /reports
+  // audit trail (who created/edited/deleted rules) — optional filters for /automation runs and export
   @Get("activity")
   @Permissions("automation.view")
   findActivity(
     @Query()
-    query: { ruleId?: string; page?: string; limit?: string; createdFrom?: string; createdTo?: string },
+    query: {
+      ruleId?: string;
+      page?: string;
+      limit?: string;
+      action?: string;
+      actorId?: string;
+      createdFrom?: string;
+      createdTo?: string;
+    },
   ) {
     return this.rules.findActivity(query);
+  }
+
+  // distinct performers for the run-history actor filter (same automation.view guard)
+  @Get("activity/actors")
+  @Permissions("automation.view")
+  findActivityActors() {
+    return this.rules.findActivityActors();
   }
 
   @Get(":id")

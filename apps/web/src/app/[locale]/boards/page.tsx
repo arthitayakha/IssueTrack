@@ -109,6 +109,7 @@ import AppsIcon from "@mui/icons-material/Apps";
 import BusinessIcon from "@mui/icons-material/Business";
 import DeleteIcon from "@mui/icons-material/Delete";
 import RestoreFromTrashIcon from "@mui/icons-material/RestoreFromTrash";
+import ReplayIcon from "@mui/icons-material/Replay";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import InboxOutlinedIcon from "@mui/icons-material/InboxOutlined";
@@ -175,6 +176,7 @@ import {
   type App,
   fetchTrashedIssues,
   restoreIssue,
+  permanentlyDeleteIssue,
   fetchOpenTimers,
   getOpenTimer,
   setActualFixDuration,
@@ -341,52 +343,11 @@ function formatDateTime(dateStr: string): string {
 }
 
 /**
- * Every field a card exposes, lowercased into one string — the board's search
- * (table + folder) and the recycle bin share this so "find by id / reporter /
- * status / date / …" behaves identically everywhere. `extra` carries fields
- * that only a trashed card has (deletedAt, deletedByName). Kept in sync with
- * the `search` clause of `IssuesService.findAll` on the API.
+ * Search used to live here (client-side over every loaded card, including the
+ * recycle bin). All three board views and the trash now send `?search=` to
+ * `/issues` / `/issues/trash` — the API's `applyIssueSearch()` is the single
+ * source of truth, so paging and filtering can never disagree.
  */
-function issueSearchText(issue: BoardIssue, extra: (string | null | undefined)[] = []): string {
-  const rawDates = [issue.createdAt, issue.updatedAt, issue.statusChangedAt];
-  const parsed = [...rawDates, ...extra]
-    .filter((d): d is string => typeof d === "string" && d !== "" && !Number.isNaN(Date.parse(d)))
-    // Both shapes the UI shows: "14 ต.ค. 2568 09:30" (popup) and
-    // "14 ต.ค. 69" (the date on the card) — so either one is searchable.
-    .flatMap((d) => [formatDateTime(d), formatDate(d)]);
-  return [
-    String(issue.id),
-    issue.issueNumber ?? "",
-    issue.title ?? "",
-    issue.description ?? "",
-    issue.analysisCause ?? "",
-    issue.resolution ?? "",
-    issue.statusName ?? "",
-    issue.priorityName ?? "",
-    issue.categoryName ?? "",
-    issue.customCategory ?? "",
-    issue.appName ?? "",
-    issue.labelName ?? "",
-    (issue.labels ?? []).map((l) => l.name ?? "").join(" "),
-    issue.programmerName ?? "",
-    issue.customerName ?? "",
-    issue.customerCompanyName ?? "",
-    issue.taskType ?? "",
-    ...rawDates.filter((d): d is string => !!d),
-    ...extra.filter((d): d is string => !!d),
-    ...parsed,
-  ]
-    .join(" ")
-    .toLowerCase();
-}
-
-/** Multi-word search: every typed token must appear somewhere in the card. */
-function matchesIssueSearch(issue: BoardIssue, query: string, extra: (string | null | undefined)[] = []): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  const hay = issueSearchText(issue, extra);
-  return q.split(/\s+/).filter(Boolean).every((token) => hay.includes(token));
-}
 
 function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return "—";
@@ -891,13 +852,29 @@ const TrelloCardContent = memo(function TrelloCardContent({
   ];
   const labelBars = allLabels.slice(0, 4);
   const hiddenLabels = allLabels.slice(4);
+  // ข้อความเตือนมีตัวเดียวแต่ใช้ได้ 2 ตำแหน่ง: แถวแถบสี (เมื่อมี label) หรือ
+  // แถวหัวข้อ (เมื่อมีแค่ค้าง/เหลือ) — ป้าย MA ยังชนะเหมือนเดิม
+  const noticeNode =
+    !maLabel && noticeDays != null ? (
+      <Typography
+        sx={{
+          flexShrink: 0,
+          color: expiringDays != null ? "error.main" : "warning.main",
+          fontSize: "0.7rem",
+          fontWeight: 700,
+          lineHeight: 1,
+        }}
+      >
+        {t(noticeKey, { days: noticeDays })}
+      </Typography>
+    ) : null;
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
-      {/* แถวป้าย: แถบสีล้วน + chip/ข้อความชิดขวา — MA หมด (ชื่อ+sีจาก label
-          ใน master-data) ชนะ · สัญญาใกล้หมด = แดง "เหลือ N วัน" · งานค้าง = ส้ม
-          · ปุ่ม "..." อยู่บนสุด มุมขวาของการ์ด (โชว์ตอน hover) */}
-      {(labelBars.length > 0 || noticeDays != null || actions) && (
+      {/* แถวป้าย: มีก็ต่อเมื่อมีแถบสี label (ไม่มี = ไม่เว้นพื้นที่) · ข้อความ
+          ค้าง/เหลือ กับปุ่ม "..." อยู่ชิดขวาแถวนี้แบบเดิม (ตอน hover ปุ่มขยาย
+          แล้วดันข้อความให้ขยับซ้าย) · ถ้าไม่มีแถบสีแต่มีค้าง/เหลือ → ไปที่แถวหัวข้อ */}
+      {labelBars.length > 0 && (
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, mb: 0.75, minWidth: 0 }}>
           {labelBars.length > 0 && (
             <Box
@@ -972,19 +949,7 @@ const TrelloCardContent = memo(function TrelloCardContent({
           )}
           <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, ml: "auto", flexShrink: 0 }}>
             {/* ป้าย MA อยู่ในแถบสีแล้ว — ข้อความเตือนยังแพ้ป้ายเหมือนเดิม */}
-            {!maLabel && noticeDays != null && (
-              <Typography
-                sx={{
-                  flexShrink: 0,
-                  color: expiringDays != null ? "error.main" : "warning.main",
-                  fontSize: "0.7rem",
-                  fontWeight: 700,
-                  lineHeight: 1,
-                }}
-              >
-                {t(noticeKey, { days: noticeDays })}
-              </Typography>
-            )}
+            {noticeNode}
             {actions}
           </Box>
         </Box>
@@ -1002,6 +967,13 @@ const TrelloCardContent = memo(function TrelloCardContent({
         >
           {issue.title}
         </Typography>
+        {/* ไม่มีแถบสี → ค้าง/เหลือ กับ "..." มาอยู่แถวหัวข้อ (ไม่มีแถวป้ายเปล่า) */}
+        {labelBars.length === 0 && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>
+            {noticeNode}
+            {actions}
+          </Box>
+        )}
       </Box>
       {/* footer — ความสำคัญ (ถ้ามี) มาก่อน แล้วตามด้วยวันที่ ชิดซ้ายด้วยกัน
           (ตัดแถว priority ออกต่างหากเพื่อให้การ์ดสั้นลง) · คอมเมนต์/ไฟล์แนบ
@@ -1170,7 +1142,9 @@ const TrelloCard = memo(function TrelloCard({
    * handed to `TrelloCardContent` as a prop — an inline JSX literal would be a
    * brand-new element on every render and defeat that child's `memo`. Keeping it
    * in a `useMemo` means a dnd-kit context re-render passes the SAME element
-   * down and the card's content skips rendering entirely.
+   * down and the card's content skips rendering entirely. The wrapper grows
+   * from 0 to 24px on hover, so the neighbouring "ค้าง/เหลือ" text slides left
+   * to make room (Trello-style) instead of reserving a permanent empty strip.
    */
   const cardActions = useMemo(
     () =>
@@ -1181,18 +1155,30 @@ const TrelloCard = memo(function TrelloCard({
       (canEdit && !issue.isLocked) ||
       (canDelete && !issue.isLocked) ||
       (issue.isLocked && canUnlockIssue) ? (
-        <IconButton
-          size="small"
-          onClick={(e) => { e.stopPropagation(); setMenuAnchor(e.currentTarget); }}
+        <Box
+          component="span"
           sx={{
-            p: 0.3,
-            opacity: hovered ? 1 : 0,
-            pointerEvents: hovered ? "auto" : "none",
-            transition: "opacity 0.15s ease",
+            display: "inline-flex",
+            alignItems: "center",
+            width: hovered ? 24 : 0,
+            flexShrink: 0,
+            overflow: "hidden",
+            transition: "width 0.15s ease",
           }}
         >
-          <MoreHorizIcon sx={{ fontSize: 16, color: "text.secondary" }} />
-        </IconButton>
+          <IconButton
+            size="small"
+            onClick={(e) => { e.stopPropagation(); setMenuAnchor(e.currentTarget); }}
+            sx={{
+              p: 0.3,
+              opacity: hovered ? 1 : 0,
+              pointerEvents: hovered ? "auto" : "none",
+              transition: "opacity 0.15s ease",
+            }}
+          >
+            <MoreHorizIcon sx={{ fontSize: 16, color: "text.secondary" }} />
+          </IconButton>
+        </Box>
       ) : undefined,
     [canEdit, canDelete, canUnlockIssue, issue.isLocked, hovered],
   );
@@ -1283,7 +1269,7 @@ const TrelloCard = memo(function TrelloCard({
       )}
       {canDelete && !issue.isLocked && (
         <MenuItem onClick={() => { setMenuAnchor(null); onDelete?.(issue); }}>
-          <ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon>
+          <ListItemIcon><CancelIcon fontSize="small" color="error" /></ListItemIcon>
           <ListItemText sx={{ color: "error.main" }}>{t("delete")}</ListItemText>
         </MenuItem>
       )}
@@ -1583,6 +1569,9 @@ function AddColumnInline({
   );
 }
 
+/** ถังขยะแบ่งหน้า 10 แถว/หน้า — เท่ากับมุมมองตาราง (หน้าเดียวกับ `Pagination`) */
+const TRASH_PAGE_SIZE = 10;
+
 function RecycleBinDialog({
   open,
   onClose,
@@ -1595,6 +1584,7 @@ function RecycleBinDialog({
   onViewDetail: (issue: TrashedIssue) => void;
 }) {
   const t = useTranslations("Boards");
+  const { can } = usePermissions();
   const { notify } = useNotification();
   const fail = useCallback(
     (msg: string | null) => {
@@ -1605,30 +1595,67 @@ function RecycleBinDialog({
   const [items, setItems] = useState<TrashedIssue[]>([]);
   const [loading, setLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<number | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<TrashedIssue | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [search, setSearch] = useState("");
+  // หน้า + ยอดรวมมาจาก `/issues/trash` (shape เดียวกับ `/issues`) — เหมือน
+  // มุมมองตารางทุกประการ ไม่ได้โหลดทั้งถังมาแบ่งเองใน frontend
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [reloadKey, setReloadKey] = useState(0);
+  const debouncedSearch = useDebouncedValue(search);
+  // ล้างช่องค้นหา = ค้นหาใหม่ทันที (ไม่รอ debounce 300ms) — ตอนปิด/เปิด
+  // กล่องใหม่จึงไม่โชว์ผลเก่าค้างอยู่ชั่วคราว
+  const effectiveSearch = search === "" ? "" : debouncedSearch;
+
+  // รีเซตตอนปิด (ไม่ใช่ตอนเปิด) → ตอนเปิด state เป็นหน้า 1/ค้นหาว่างอยู่แล้ว
+  // จึงโหลดครั้งเดียว ไม่ต้องมี effect สองตัวหรือ skip-ref กันยิงซ้ำ
+  useEffect(() => {
+    if (open) return;
+    setSearch("");
+    setPage(1);
+    setItems([]);
+    setPendingDelete(null); // กันกล่องยืนยันค้างจากการปิดกลางทาง
+  }, [open]);
 
   useEffect(() => {
-    if (!open) return;
-    setSearch("");
+    if (!open || search !== effectiveSearch) return; // ยังพิมพ์อยู่ → รอ debounce
+    let alive = true;
     setLoading(true);
-    fetchTrashedIssues()
-      .then(setItems)
-      .catch((e) => fail(getErrorMessage(e, t("loadFailed"))))
-      .finally(() => setLoading(false));
-  }, [open, fail, t]);
+    fetchTrashedIssues(page, TRASH_PAGE_SIZE, effectiveSearch)
+      .then((res) => {
+        if (!alive) return;
+        setItems(res.data);
+        setTotal(res.total);
+        setTotalPages(res.totalPages);
+        // ผลลัพธ์หด (ลบ/ค้นแคบลง) → กันไม่ให้ค้างหน้าว่าง
+        if (page > res.totalPages) setPage(res.totalPages);
+      })
+      .catch((e) => {
+        if (alive) fail(getErrorMessage(e, t("loadFailed")));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, page, effectiveSearch, search, reloadKey, fail, t]);
 
-  // Same "find by anything" search as the board — plus the trash-only fields.
-  const filteredItems = useMemo(
-    () => items.filter((i) => matchesIssueSearch(i, search, [i.deletedAt, i.deletedByName])),
-    [items, search],
-  );
+  /** หลังกู้คืน/ลบถาวร: โหลดหน้าเดิมใหม่เพื่อให้ total ตรงกับ DB */
+  const afterRemoval = () => {
+    // ถ้าลบแถวสุดท้ายของหน้าท้าย → ถอยกลับหนึ่งหน้าก่อนโหลด ไม่ให้เห็นหน้าว่าง
+    if (items.length === 1 && page > 1) setPage(page - 1);
+    setReloadKey((n) => n + 1);
+    onRestored();
+  };
 
   const handleRestore = async (id: number) => {
     setRestoringId(id);
     try {
       await restoreIssue(id);
-      setItems((prev) => prev.filter((i) => i.id !== id));
-      onRestored();
+      afterRemoval();
     } catch (e) {
       fail(getErrorMessage(e, t("restoreFailed")));
     } finally {
@@ -1636,7 +1663,24 @@ function RecycleBinDialog({
     }
   };
 
+  const handlePermanentDelete = async () => {
+    if (!pendingDelete) return;
+    const id = pendingDelete.id;
+    setDeleting(true);
+    try {
+      await permanentlyDeleteIssue(id);
+      setPendingDelete(null);
+      afterRemoval();
+      notify(t("permanentDeleted"));
+    } catch (e) {
+      fail(getErrorMessage(e, t("deletePermanentlyFailed")));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
+    <>
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
       <DialogTitle sx={{ pb: 3 }}>{t("recycleBin")}</DialogTitle>
       <DialogContent sx={{ display: "flex", flexDirection: "column" }}>
@@ -1647,7 +1691,10 @@ function RecycleBinDialog({
           size="small"
           autoComplete="off"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1); // reset ใน handler เดียวกัน ( ไม่ใช้ effect → ไม่กระเด้งหน้าเก่าก่อน )
+          }}
           placeholder={t("searchPlaceholder")}
           // MUI บังคับ `DialogContent { paddingTop: 0 }` เมื่ออยู่ต่อจาก
           // DialogTitle (กฎ `.MuiDialogTitle-root + &`) — ใช้ margin ที่นี่
@@ -1673,11 +1720,9 @@ function RecycleBinDialog({
             }}
           >
             <RestoreFromTrashIcon sx={{ fontSize: 48, color: "text.disabled", mb: 1 }} />
-            <Typography color="text.secondary">{t("noTrashItems")}</Typography>
-          </Box>
-        ) : filteredItems.length === 0 ? (
-          <Box sx={{ height: "60vh", display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
-            <Typography color="text.secondary">{t("filter.noResults")}</Typography>
+            <Typography color="text.secondary">
+              {effectiveSearch.trim() ? t("filter.noResults") : t("noTrashItems")}
+            </Typography>
           </Box>
         ) : (
           <List
@@ -1692,7 +1737,7 @@ function RecycleBinDialog({
               "&::-webkit-scrollbar": { display: "none" },
             }}
           >
-            {filteredItems.map((item, idx) => (
+            {items.map((item, idx) => (
               <Box key={item.id}>
                 <ListItem alignItems="center" sx={{ pr: 1, gap: 1 }}>
                   <Box
@@ -1725,24 +1770,56 @@ function RecycleBinDialog({
                   <Button
                     size="small"
                     variant="outlined"
-                    startIcon={<RestoreFromTrashIcon />}
+                    startIcon={<ReplayIcon />}
                     onClick={() => handleRestore(item.id)}
-                    disabled={restoringId === item.id}
+                    disabled={restoringId === item.id || deleting}
                     sx={{ flexShrink: 0 }}
                   >
                     {t("restore")}
                   </Button>
+                  {can("issue.delete") && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="error"
+                      startIcon={<DeleteIcon />}
+                      onClick={() => setPendingDelete(item)}
+                      disabled={deleting || restoringId === item.id}
+                      sx={{ flexShrink: 0 }}
+                    >
+                      {t("deletePermanently")}
+                    </Button>
+                  )}
                 </ListItem>
-                {idx < filteredItems.length - 1 && <Divider />}
+                {idx < items.length - 1 && <Divider />}
               </Box>
             ))}
           </List>
         )}
+        {/* แถบหน้าตัวเดียวกับมุมมองตาราง — component ซ่อนเองเมื่อ ≤ 1 หน้า */}
+        <Pagination
+          page={page}
+          totalPages={totalPages}
+          total={total}
+          limit={TRASH_PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t("close")}</Button>
       </DialogActions>
     </Dialog>
+      <ConfirmDialog
+        open={!!pendingDelete}
+        title={t("deletePermanently")}
+        message={t("deleteIssueConfirmPermanent", { title: pendingDelete?.title ?? "" })}
+        confirmLabel={t("confirm")}
+        cancelLabel={t("cancel")}
+        loading={deleting}
+        onConfirm={handlePermanentDelete}
+        onClose={() => setPendingDelete(null)}
+      />
+    </>
   );
 }
 
@@ -5371,9 +5448,27 @@ function TableView({
                     <Typography variant="caption" color="common.black" fontWeight={700}>{issue.issueNumber}</Typography>
                   </DataTableCell>
                   <DataTableCell>
-                    <Typography variant="body2" fontWeight={600}>
-                      {issue.title}
-                    </Typography>
+                    <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5, minWidth: 0 }}>
+                      <Typography variant="body2" fontWeight={600}>
+                        {issue.title}
+                      </Typography>
+                      {/* ป้าย MA จากกฎ (ma.depleted / ma.expired → issue.add_label) —
+                          ใช้ helper ตัวเดียวกับบอร์ด/โฟลเดอร์ จึงหายทันทีที่ pause
+                          กฎ, ซื้อชั่วโมง, ต่ออายุ หรือย้ายงานไปเสร็จสิ้น (และไม่
+                          เคยโชว์สำหรับการ์ดที่ไม่มีกฎรองรับ) */}
+                      {issue.statusId !== DONE_STATUS_ID && visibleMaLabels(issue).length > 0 && (
+                        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5 }}>
+                          {visibleMaLabels(issue).map((lbl) => (
+                            <Chip
+                              key={lbl.id}
+                              size="small"
+                              label={lbl.name}
+                              sx={labelChipSx(lbl.color, theme)}
+                            />
+                          ))}
+                        </Box>
+                      )}
+                    </Box>
                   </DataTableCell>
                   <DataTableCell sx={{ display: { xs: "none", xl: "table-cell" } }}>
                     {issue.appName ?? "—"}
@@ -5503,21 +5598,7 @@ function TableView({
                                 <ListItemText>{t("edit")}</ListItemText>
                               </MenuItem>
                             )}
-                            {canViewHistory && actionAnchor && (
-                              <MenuItem
-                                onClick={() => {
-                                  const selected = actionAnchor?.issue;
-                                  setActionAnchor(null);
-                                  if (selected) {
-                                    setDetailIssue(selected);
-                                    setDetailTab("history");
-                                  }
-                                }}
-                              >
-                                <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
-                                <ListItemText>{t("history")}</ListItemText>
-                              </MenuItem>
-                            )}
+                            {/* ประวัติดูใน popup รายละเอียด (แท็บประวัติ) เท่านั้น — ไม่ต้องมีทางลัดที่นี่ */}
                             {/* "ลบ" — staff ส่งถังขยะโดยตรง (ไม่ต้องผ่าน Customer rule) */}
                             <MenuItem
                               onClick={() => {
@@ -5529,7 +5610,7 @@ function TableView({
                                 }
                               }}
                             >
-                              <ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon>
+                              <ListItemIcon><CancelIcon fontSize="small" color="error" /></ListItemIcon>
                               <ListItemText sx={{ color: "error.main" }}>{t("delete")}</ListItemText>
                             </MenuItem>
                           </Menu>
@@ -5640,6 +5721,7 @@ function FolderView({
   path,
   setPath,
   canEdit,
+  canUnlockIssue,
   canSeeReporter,
   staleRules,
   onRefresh,
@@ -5662,6 +5744,7 @@ function FolderView({
   path: FolderPath;
   setPath: Dispatch<SetStateAction<FolderPath>>;
   canEdit: boolean;
+  canUnlockIssue: boolean;
   canSeeReporter: boolean;
   /** Active stale rules ({statusId, days}) — the red card border. */
   staleRules: StaleRule[];
@@ -5687,6 +5770,31 @@ function FolderView({
     [notify],
   );
   const [detailIssue, setDetailIssue] = useState<BoardIssue | null>(null);
+  // "..." menu on a folder card — same contract as the Kanban card's menu:
+  // reveal on hover, edit/delete/unlock, then confirm + refresh.
+  const canDelete = can("issue.delete");
+  const [hoveredId, setHoveredId] = useState<number | null>(null);
+  const [actionAnchor, setActionAnchor] = useState<{ issue: BoardIssue; el: HTMLElement } | null>(null);
+  const [issueToDelete, setIssueToDelete] = useState<BoardIssue | null>(null);
+  const handleDeleteIssue = async () => {
+    if (!issueToDelete) return;
+    try {
+      await deleteIssue(issueToDelete.id);
+      setIssueToDelete(null);
+      setDetailIssue(null);
+      onRefresh();
+    } catch (e) {
+      fail(getErrorMessage(e, t("genericError")));
+    }
+  };
+  const handleUnlockIssue = async (issue: BoardIssue) => {
+    try {
+      await unlockIssue(issue.id);
+      onRefresh();
+    } catch (e) {
+      fail(getErrorMessage(e, t("genericError")));
+    }
+  };
   /** Counts for the CURRENT level's tiles — one grouped request, not N cards. */
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [countsLoading, setCountsLoading] = useState(false);
@@ -6062,11 +6170,60 @@ function FolderView({
                 // ป้าย MA หมด (จาก label) ชนะ แดง "เหลือ N วัน" ชนะ ส้ม "ค้าง N วัน"
                 const noticeDays = expiringDays ?? staleDays;
                 const noticeKey = expiringDays != null ? "expiringBadge" : "staleBadge";
+                // เหมือนบอร์ด: ข้อความเตือนตัวเดียวใช้ได้ 2 แถว (แถบสี / หัวข้อ)
+                const noticeNode =
+                  !maLabel && noticeDays != null ? (
+                    <Typography
+                      sx={{
+                        color: expiringDays != null ? "error.main" : "warning.main",
+                        fontSize: "0.7rem",
+                        fontWeight: 700,
+                        lineHeight: 1,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {t(noticeKey, { days: noticeDays })}
+                    </Typography>
+                  ) : null;
+                // "..." โชว์ตอน hover — กว้าง 0 ตอนปกติจึงไม่จองแถวเปล่า
+                const hovered = hoveredId === issue.id;
+                const cardActions =
+                  canEdit || canDelete || (issue.isLocked && canUnlockIssue) ? (
+                    <Box
+                      component="span"
+                      sx={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        width: hovered ? 24 : 0,
+                        flexShrink: 0,
+                        overflow: "hidden",
+                        transition: "width 0.15s ease",
+                      }}
+                    >
+                      <IconButton
+                        size="small"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActionAnchor({ issue, el: e.currentTarget });
+                        }}
+                        sx={{
+                          p: 0.3,
+                          opacity: hovered ? 1 : 0,
+                          pointerEvents: hovered ? "auto" : "none",
+                          transition: "opacity 0.15s ease",
+                        }}
+                      >
+                        <MoreHorizIcon sx={{ fontSize: 16, color: "text.secondary" }} />
+                      </IconButton>
+                    </Box>
+                  ) : null;
                 return (
                 <Paper
                   key={issue.id}
                   variant="outlined"
                   onClick={() => setDetailIssue(issue)}
+                  onMouseEnter={() => setHoveredId(issue.id)}
+                  onMouseLeave={() => setHoveredId(null)}
                   sx={{
                     // compact cell: 1.25/0.75 padding+gap (was 2/1.25) — a
                     // folder row should read as a list of tickets, not posters
@@ -6090,7 +6247,7 @@ function FolderView({
                   }}
                 >
                   {/* Trello-style: ทุกป้าย (รวม MA) เป็นแถบสี — กดเพื่อกางแสดงชื่อ */}
-                  {(noticeDays != null || labelBars.length > 0) && (
+                  {labelBars.length > 0 && (
                     <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
                       {labelBars.length > 0 && (
                         <Box
@@ -6177,21 +6334,11 @@ function FolderView({
                           )}
                         </Box>
                       )}
-                      {/* ป้าย MA อยู่ในแถบสีแล้ว — ข้อความเตือนยังแพ้ป้ายเหมือนเดิม */}
-                      {!maLabel && noticeDays != null && (
-                        <Typography
-                          sx={{
-                            ml: "auto",
-                            color: expiringDays != null ? "error.main" : "warning.main",
-                            fontSize: "0.7rem",
-                            fontWeight: 700,
-                            lineHeight: 1,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {t(noticeKey, { days: noticeDays })}
-                        </Typography>
-                      )}
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, ml: "auto", flexShrink: 0 }}>
+                        {/* ป้าย MA อยู่ในแถบสีแล้ว — ข้อความเตือนยังแพ้ป้ายเหมือนเดิม */}
+                        {noticeNode}
+                        {cardActions}
+                      </Box>
                     </Box>
                   )}
                   {/* No `#issueNumber` line here — the number lives in the
@@ -6200,22 +6347,30 @@ function FolderView({
                     <Typography variant="subtitle2" fontWeight={700} sx={{ lineHeight: 1.4, flex: 1, minWidth: 0 }}>
                       {issue.title}
                     </Typography>
-                    {issue.appName && (
-                      <Chip
-                        label={issue.appName}
-                        size="small"
-                        sx={{
-                          // ให้แอปเด่นขึ้น — ใช้โทนฟ้าเดียวกับชิปแอปบนบอร์ด
-                          height: 20,
-                          fontSize: "0.72rem",
-                          fontWeight: 700,
-                          flexShrink: 0,
-                          ml: 0.5,
-                          bgcolor: "info.main",
-                          color: "info.contrastText",
-                        }}
-                      />
-                    )}
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>
+                      {issue.appName && (
+                        <Chip
+                          label={issue.appName}
+                          size="small"
+                          sx={{
+                            // ให้แอปเด่นขึ้น — ใช้โทนฟ้าเดียวกับชิปแอปบนบอร์ด
+                            height: 20,
+                            fontSize: "0.72rem",
+                            fontWeight: 700,
+                            flexShrink: 0,
+                            bgcolor: "info.main",
+                            color: "info.contrastText",
+                          }}
+                        />
+                      )}
+                      {/* ไม่มีแถบสี → ค้าง/เหลือ กับ "..." มาอยู่แถวหัวข้อแบบบอร์ด */}
+                      {labelBars.length === 0 && (
+                        <>
+                          {noticeNode}
+                          {cardActions}
+                        </>
+                      )}
+                    </Box>
                   </Box>
 
                   <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
@@ -6364,6 +6519,69 @@ function FolderView({
         labels={labels}
         setLabels={setLabels}
         onRefresh={onRefresh}
+      />
+      {/* เมนู "..." ของการ์ดโฟลเดอร์ — เหมือนเมนูการ์ดบนบอร์ดทุกประการ */}
+      <Menu
+        anchorEl={actionAnchor?.el ?? null}
+        open={!!actionAnchor}
+        onClose={() => setActionAnchor(null)}
+        onClick={(e) => e.stopPropagation()}
+        elevation={0}
+        PaperProps={{
+          sx: {
+            border: "1px solid",
+            borderColor: "divider",
+            borderRadius: 1.5,
+            overflow: "hidden",
+          },
+        }}
+      >
+        {canEdit && !actionAnchor?.issue.isLocked && (
+          <MenuItem
+            onClick={() => {
+              const target = actionAnchor?.issue;
+              setActionAnchor(null);
+              if (target) setDetailIssue(target);
+            }}
+          >
+            <ListItemIcon><EditIcon fontSize="small" /></ListItemIcon>
+            <ListItemText>{t("edit")}</ListItemText>
+          </MenuItem>
+        )}
+        {actionAnchor?.issue.isLocked && canUnlockIssue && (
+          <MenuItem
+            onClick={() => {
+              const target = actionAnchor?.issue;
+              setActionAnchor(null);
+              if (target) void handleUnlockIssue(target);
+            }}
+          >
+            <ListItemIcon><LockOpenIcon fontSize="small" color="warning" /></ListItemIcon>
+            <ListItemText sx={{ color: "warning.main" }}>{t("unlock")}</ListItemText>
+          </MenuItem>
+        )}
+        {canDelete && !actionAnchor?.issue.isLocked && (
+          <MenuItem
+            onClick={() => {
+              const target = actionAnchor?.issue;
+              setActionAnchor(null);
+              setDetailIssue(null);
+              if (target) setIssueToDelete(target);
+            }}
+          >
+            <ListItemIcon><CancelIcon fontSize="small" color="error" /></ListItemIcon>
+            <ListItemText sx={{ color: "error.main" }}>{t("delete")}</ListItemText>
+          </MenuItem>
+        )}
+      </Menu>
+      <ConfirmDialog
+        open={!!issueToDelete}
+        title={t("confirmCancel")}
+        message={t("deleteIssueConfirmTrash", { title: issueToDelete?.title ?? "" })}
+        confirmLabel={t("confirm")}
+        cancelLabel={t("cancel")}
+        onConfirm={() => void handleDeleteIssue()}
+        onClose={() => setIssueToDelete(null)}
       />
     </Box>
   );
@@ -6626,7 +6844,12 @@ function BoardsPageInner() {
   // its own `useNow()`, so the page root no longer re-rendered once a second
   // (a visible one-second stutter across the whole board, mid-drag included).
   const [openTimers, setOpenTimers] = useState<Record<number, string>>({});
+  const canViewRunningTimers = can("time.system.view");
   const refreshTimers = useCallback(async () => {
+    if (!canViewRunningTimers) {
+      setOpenTimers({});
+      return;
+    }
     try {
       const sessions = await fetchOpenTimers();
       const map: Record<number, string> = {};
@@ -6636,7 +6859,7 @@ function BoardsPageInner() {
       // no permission or offline — chips just keep showing the banked totals
       setOpenTimers({});
     }
-  }, []);
+  }, [canViewRunningTimers]);
   useEffect(() => {
     refreshTimers();
   }, [refreshTimers]);
@@ -6657,7 +6880,7 @@ function BoardsPageInner() {
   const canViewHistory = canViewIssueHistory(can);
   const canSeeReporter = can("issue.all.view");
   // time columns/chips are permission-driven, never role-driven
-  const canSeeTime = can("time.system.view");
+  const canSeeTime = canViewRunningTimers;
   const canSeeActualTime = can("time.actual.view");
 
   const handleToggleStatusFilter = (statusId: number) => {
@@ -7250,7 +7473,7 @@ function BoardsPageInner() {
                 onClick={() => setRecycleBinOpen(true)}
                 sx={{ width: 36, height: 36 }}
               >
-                <RestoreFromTrashIcon sx={{ fontSize: 20, color: "text.secondary" }} />
+                <ReplayIcon sx={{ fontSize: 20, color: "text.secondary" }} />
               </IconButton>
             </Tooltip>
           )}
@@ -7283,6 +7506,7 @@ function BoardsPageInner() {
                 path={path}
                 setPath={setPath}
                 canEdit={canEdit}
+                canUnlockIssue={canUnlockIssue}
                 canSeeReporter={canSeeReporter}
                 staleRules={staleRules}
                 onRefresh={bumpData}

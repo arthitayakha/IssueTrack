@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, CircularProgress, Typography, useTheme } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import HistoryIcon from "@mui/icons-material/History";
 import { useTranslations } from "next-intl";
 import { useAuthStore } from "@/lib/auth-store";
 import { useNotification } from "@/components/notification";
-import { fetchRules, deleteRule, toggleRule } from "@/lib/rules-api";
+import { fetchRulePage, deleteRule, toggleRule, type ListRulesOptions, type PaginatedRules } from "@/lib/rules-api";
 import { isApiError, errorMessage } from "@/lib/api";
 import type { RuleDto } from "@kanban/shared";
-import RuleList from "@/components/rules/rule-list";
+import RuleList from "@/components/rules/rule-list-paginated";
 import RuleWizardDialog from "@/components/rules/rule-wizard-dialog";
 import RunHistoryDialog from "@/components/rules/run-history-dialog";
 
@@ -40,9 +40,18 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
   const { notify } = useNotification();
 
   const [rules, setRules] = useState<RuleDto[]>([]);
+  const [pageData, setPageData] = useState<PaginatedRules>({ data: [], total: 0, page: 1, limit: 10, totalPages: 1, counts: { all: 0, active: 0, inactive: 0 } });
+  const [listQuery, setListQuery] = useState<ListRulesOptions>({
+    page: 1,
+    limit: 10,
+    search: "",
+    category: "all",
+    actionKey: "all",
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const hasLoadedRef = useRef(false);
   /**
    * ป๊อปอัพสร้าง/แก้ไขกฎ — `null` = ปิด, `{}` = สร้างใหม่, `{ rule }` = แก้ไขกฎนั้น
    * ตั้งเป็น null ตอนปิดเพื่อให้ `RuleWizardDialog` unmount → เปิดครั้งหน้าได้
@@ -59,12 +68,14 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      setLoading(true);
+      if (!hasLoadedRef.current) setLoading(true);
       setError(null);
       try {
-        const data = await fetchRules();
+        const data = await fetchRulePage(listQuery);
         if (!cancelled) {
-          setRules(data);
+          setPageData(data);
+          setRules(data.data);
+          hasLoadedRef.current = true;
         }
       } catch (err) {
         if (cancelled) return;
@@ -80,7 +91,32 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, reloadKey]);
+  }, [token, reloadKey, listQuery]);
+
+  const handleQueryChange = useCallback((next: { page: number; isActive?: boolean; search: string; category: string; actionKey: string }) => {
+    setListQuery((previous) => {
+      const updated = {
+        page: next.page,
+        limit: 10,
+        isActive: next.isActive,
+        search: next.search,
+        category: next.category,
+        actionKey: next.actionKey,
+      };
+      const unchanged =
+        previous.page === updated.page &&
+        previous.limit === updated.limit &&
+        previous.isActive === updated.isActive &&
+        previous.search === updated.search &&
+        previous.category === updated.category &&
+        previous.actionKey === updated.actionKey;
+      return unchanged ? previous : updated;
+    });
+  }, []);
+
+  const handlePageChange = useCallback((page: number) => {
+    setListQuery((previous) => ({ ...previous, page }));
+  }, []);
 
   /**
    * A 404 means the rule is already gone from the DB (deleted from another
@@ -98,6 +134,7 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
     try {
       const updated = await toggleRule(rule.id, isActive);
       setRules((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setReloadKey((key) => key + 1);
     } catch (err) {
       if (handleRuleGone(err)) return;
       notify(errorMessage(err, t("genericError")), "error");
@@ -107,7 +144,7 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
   async function handleDelete(id: number) {
     try {
       await deleteRule(id);
-      setRules((prev) => prev.filter((r) => r.id !== id));
+      setReloadKey((key) => key + 1);
       notify(t("deleted"), "success");
     } catch (err) {
       if (handleRuleGone(err)) return;
@@ -190,6 +227,12 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
       ) : (
         <RuleList
           rules={rules}
+          total={pageData.total}
+          totalPages={pageData.totalPages}
+          page={pageData.page}
+          counts={pageData.counts}
+          onQueryChange={handleQueryChange}
+          onPageChange={handlePageChange}
           onToggle={handleToggle}
           onDelete={handleDelete}
           onEdit={(rule) => setWizard({ rule })}

@@ -28,10 +28,36 @@ export class SystemsController {
   @Permissions("system.view")
   findAll(
     @CurrentUser() user: AuthUser,
-    @Query() query: { page?: string; limit?: string },
+    @Query()
+    query: {
+      page?: string;
+      limit?: string;
+      search?: string;
+      companyIds?: string;
+      expiry?: string;
+      /** Deep-link: bring the page containing this app×company pair. */
+      focusAppId?: string;
+      focusCompanyId?: string;
+    },
   ) {
-    return this.apps.findAll(normalizePagination(query), {
+    const companyIds = (query.companyIds ?? "")
+      .split(",")
+      .map((v) => Number.parseInt(v.trim(), 10))
+      .filter((v) => Number.isInteger(v) && v > 0);
+    const expiry = (query.expiry ?? "")
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean);
+    const focusAppId = Number.parseInt(query.focusAppId ?? "", 10);
+    const focusCompanyId = Number.parseInt(query.focusCompanyId ?? "", 10);
+    return this.apps.findSystemRows(normalizePagination(query), {
       contract: viewerScope(user, "own"),
+      search: (query.search ?? "").trim(),
+      companyIds,
+      expiry,
+      focusAppId: Number.isInteger(focusAppId) && focusAppId > 0 ? focusAppId : undefined,
+      focusCompanyId:
+        Number.isInteger(focusCompanyId) && focusCompanyId > 0 ? focusCompanyId : undefined,
     });
   }
 }

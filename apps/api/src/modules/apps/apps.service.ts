@@ -294,6 +294,243 @@ export class AppsService {
   }
 
   /**
+   * Row-level pagination for the `/systems` page.
+   *
+   * One row = latest period of one app×company pair (same rule as the web's
+   * `rows` memo). Filters and paging apply to ROWS, not apps, so the client can
+   * request 10 rows per page like the board table view.
+   *
+   * Keeps the same access scope as `GET /systems` (viewerScope "own") and does
+   * not change `findAll()` / `GET /apps` behavior.
+   */
+  async findSystemRows(
+    params: PaginationParams,
+    scope: {
+      contract?: ViewerScope;
+      search?: string;
+      companyIds?: number[];
+      expiry?: string[];
+      focusAppId?: number;
+      focusCompanyId?: number;
+    } = {},
+  ) {
+    const contract = scope.contract ?? { mode: "all" as const, companyId: null };
+    const noAccess = contract.mode === "own" && contract.companyId == null;
+    const apps = noAccess ? [] : await this.apps.find({ order: { id: "ASC" } });
+    const loaded = await this.loadLinks();
+    const companyName = loaded.companyName;
+
+    // Same scoping as findAll: "own" sees only own company pairs; "none" sees no
+    // contract rows. Never reconcile out-of-scope pairs.
+    const links =
+      noAccess || contract.mode === "none"
+        ? []
+        : contract.mode === "all"
+          ? loaded.links
+          : loaded.links.filter((link) => link.companyId === contract.companyId);
+    const linksByApp = this.groupByApp(links);
+
+    // Keep expiry status fresh (same as findAll): reconcile all accessible pairs.
+    // Writes DB only on real transitions; cron 09:00 is still the backstop.
+    for (const app of apps) {
+      for (const link of linksByApp.get(app.id) ?? []) {
+        await this.expiry.reconcile(link, {
+          appName: app.name,
+          companyName: companyName.get(link.companyId) ?? "",
+        });
+      }
+    }
+
+    const search = (scope.search ?? "").trim().toLowerCase();
+    const companyIds = new Set((scope.companyIds ?? []).filter((n) => Number.isInteger(n) && n > 0));
+    const expirySet = new Set((scope.expiry ?? []).filter(Boolean));
+
+    const matchesExpiry = (status: string): boolean => {
+      if (expirySet.size === 0) return true;
+      for (const value of expirySet) {
+        if (value === "near") {
+          if (status === "expiring_soon" || status === "critical") return true;
+        } else if (status === value) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    type LinkResponse = {
+      recordId: number;
+      id: number;
+      name: string;
+      startedAt: string | null;
+      expiresAt: string | null;
+      maHours: number | null;
+      carriedHours: number | null;
+      kind: "renew" | "buy";
+      cancelledAt: string | null;
+      expiryStatus: string;
+      createdAt: string | null;
+    };
+    type AppResponse = {
+      id: number;
+      name: string;
+      isVisible: boolean;
+      companies: LinkResponse[];
+      createdAt: Date;
+      issueCount: number;
+      maExpired: boolean;
+    };
+    type SystemRow = { app: AppResponse; link: LinkResponse };
+
+    // Build latest-per-pair rows, carrying the full app (with full companies
+    // history) so the detail dialog/renew/buy flows work on the returned row.
+    const rowMap = new Map<string, SystemRow>();
+    for (const app of apps) {
+      const appLinks = linksByApp.get(app.id) ?? [];
+      if (appLinks.length === 0) continue;
+      const appResponse = {
+        ...this.toResponse(app, appLinks, companyName),
+        issueCount: 0,
+        maExpired: false,
+      };
+      for (const link of appLinks) {
+        const key = `${app.id}:${link.companyId}`;
+        const linkResponse = this.companyLinks([link], companyName)[0];
+        const existing = rowMap.get(key);
+        if (!existing || linkResponse.recordId > existing.link.recordId) {
+          rowMap.set(key, { app: appResponse, link: linkResponse });
+        }
+      }
+    }
+
+    const filtered = [...rowMap.values()].filter(({ app, link }) => {
+      const matchesSearch =
+        !search ||
+        app.name.toLowerCase().includes(search) ||
+        (link.name ?? "").toLowerCase().includes(search);
+      if (!matchesSearch) return false;
+      if (companyIds.size > 0 && !companyIds.has(link.id)) return false;
+      if (!matchesExpiry(link.expiryStatus)) return false;
+      return true;
+    });
+
+    // Deterministic order: app name, then company name, then record id.
+    filtered.sort((a, b) => {
+      const byApp = a.app.name.localeCompare(b.app.name, "th");
+      if (byApp !== 0) return byApp;
+      const byCompany = (a.link.name ?? "").localeCompare(b.link.name ?? "", "th");
+      if (byCompany !== 0) return byCompany;
+      return a.link.recordId - b.link.recordId;
+    });
+
+    let page = params.page;
+    const focusAppId = scope.focusAppId;
+    const focusCompanyId = scope.focusCompanyId;
+    if (focusAppId && focusCompanyId) {
+      const idx = filtered.findIndex(
+        (r) => r.app.id === focusAppId && r.link.id === focusCompanyId,
+      );
+      if (idx >= 0) {
+        page = Math.floor(idx / params.limit) + 1;
+      }
+    }
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / params.limit));
+    const safePage = Math.min(Math.max(1, page), totalPages);
+    const start = (safePage - 1) * params.limit;
+    const data = filtered.slice(start, start + params.limit);
+
+    // `/systems` is intentionally the single read API for the systems page.
+    // Keep the app/company pickers and all period usage in the same response so
+    // opening a dialog does not cause secondary `/apps`, `/companies`, or
+    // `/apps/usage-counts` requests from the browser.
+    const supportApps = await Promise.all(
+      apps.map(async (app) => ({
+        ...this.toResponse(app, linksByApp.get(app.id) ?? [], companyName),
+        issueCount: await this.issues.count({ where: { appId: app.id } }),
+        maExpired: false,
+      })),
+    );
+    const companyRows = await this.companies.find({ order: { id: "ASC" } });
+    const visibleCompanyIds = new Set(links.map((link) => link.companyId));
+    const supportCompanies = await Promise.all(
+      companyRows
+        .filter((company) => contract.mode === "all" || visibleCompanyIds.has(company.id))
+        .map(async (company) => ({
+          id: company.id,
+          name: company.name,
+          isVisible: company.isVisible,
+          appCount: Number(
+            (
+              await this.appCompanies
+                .createQueryBuilder("ac")
+                .select("COUNT(DISTINCT ac.app_id)", "count")
+                .where("ac.company_id = :companyId", { companyId: company.id })
+                .getRawOne<{ count: string }>()
+            )?.count ?? 0,
+          ),
+        })),
+    );
+
+    const usageIds = links.map((link) => link.id);
+    const usageCounts = [];
+    for (let index = 0; index < usageIds.length; index += 100) {
+      usageCounts.push(
+        ...(await this.maUsage.usageCounts(usageIds.slice(index, index + 100), contract)),
+      );
+    }
+
+    return {
+      data,
+      total,
+      page: safePage,
+      limit: params.limit,
+      totalPages,
+      support: {
+        apps: supportApps,
+        companies: supportCompanies,
+        usageCounts,
+      },
+    };
+  }
+
+  /** Paginated renewal history for the detail dialog (newest period first). */
+  async findSystemHistory(
+    appId: number,
+    companyId: number,
+    page = 1,
+    limit = 5,
+    contract: ViewerScope = { mode: "all", companyId: null },
+  ) {
+    const safeLimit = Math.min(Math.max(1, Math.trunc(limit) || 5), 5);
+    const requestedPage = Math.max(1, Math.trunc(page) || 1);
+    if (contract.mode === "none" || (contract.mode === "own" && contract.companyId !== companyId)) {
+      return { data: [], total: 0, page: 1, limit: safeLimit, totalPages: 0, usageCounts: [] };
+    }
+
+    const links = (await this.loadLinks([appId])).links.filter((link) => link.companyId === companyId);
+    const ordered = links.slice().sort((a, b) => b.id - a.id);
+    const total = ordered.length;
+    const totalPages = total === 0 ? 0 : Math.ceil(total / safeLimit);
+    const currentPage = totalPages === 0 ? 1 : Math.min(requestedPage, totalPages);
+    const pageLinks = ordered.slice((currentPage - 1) * safeLimit, currentPage * safeLimit);
+    const companyName = (await this.companies.findOne({ where: { id: companyId } }))?.name ?? "";
+    const usageCounts = await this.maUsage.usageCounts(
+      pageLinks.map((link) => link.id),
+      contract,
+    );
+
+    return {
+      data: this.companyLinks(pageLinks, new Map([[companyId, companyName]])),
+      total,
+      page: currentPage,
+      limit: safeLimit,
+      totalPages,
+      usageCounts,
+    };
+  }
+
+  /**
    * **ช่วงเดียวหมดอายุหรือยัง** — `วันหมดอายุวันนี้พอดี = หมดอายุ` (`<= 0`)
    * ตรงกับชิป "หมดอายุแล้ว" และเงื่อนไขปุ่ม "ต่ออายุ" ฝั่ง UI · **อ่านอย่าง
    * เดียว**: ห้ามเรียก `reconcile()` ที่นี่ (endpoint ต้องไม่ไปแตะรอบ/ยิง

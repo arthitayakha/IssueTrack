@@ -90,6 +90,24 @@ export class RuleNameResolver {
     return (kind && this.maps[kind].get(raw)) || raw;
   };
 
+  resolveActionValue = (key: string, value: unknown): string => {
+    if (value == null) return "";
+    const raw = String(value);
+    const kind: RuleRefKind | null =
+      key === "targetStatus" || key === "status"
+        ? "status"
+        : key === "position"
+          ? "position"
+          : key === "priority"
+            ? "priority"
+            : key === "category"
+              ? "category"
+              : key === "label"
+                ? "label"
+                : null;
+    return (kind && this.maps[kind].get(raw)) || raw;
+  };
+
   /** Regenerate a rule's title from its stored conditions + action. */
   nameFor(rule: {
     triggerKey: string;

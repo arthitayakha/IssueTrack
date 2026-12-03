@@ -80,7 +80,10 @@ function makeService() {
   const categories = repo();
   const labels = repo();
   const workSessions = { stop: jest.fn().mockResolvedValue(null) };
-  const permissions = {};
+  // default to "sees all" (admin-like); the permanent-delete scope test drops it
+  const permissions = {
+    getUserPermissions: jest.fn().mockResolvedValue(["issue.all.view"]),
+  };
   const rulesEngine = {
     evaluate: jest.fn().mockResolvedValue(undefined),
     // `toResponse()` asks which statuses each active rule covers — none in tests
@@ -110,6 +113,8 @@ function makeService() {
     maExpiredLabel: jest.fn().mockResolvedValue(null),
     // task-type edits sync the "MA hours depleted" label (fire-and-forget)
     syncMaDepletedLabel: jest.fn().mockResolvedValue(undefined),
+    // entering เสร็จสิ้น deletes the MA labels; leaving it re-syncs them
+    syncMaLabelsOnStatus: jest.fn().mockResolvedValue(undefined),
   };
   const notifications = {
     notifyIssueEvent: jest.fn().mockResolvedValue(undefined),
@@ -158,6 +163,7 @@ function makeService() {
     issues,
     users,
     issueStatuses,
+    permissions,
     rulesEngine,
     activityLogs,
     workSessions,
@@ -1228,6 +1234,26 @@ describe("IssuesService.move — MA bell when the card enters เสร็จส
 
     expect(maUsage.checkAndNotify).not.toHaveBeenCalled();
   });
+
+  it("deletes the MA labels on entry to เสร็จสิ้น (same hook for every status change)", async () => {
+    const { service, rulesEngine } = setup();
+
+    await service.move(5, 4, ACTOR);
+
+    expect(rulesEngine.syncMaLabelsOnStatus).toHaveBeenCalledWith(5, 4);
+  });
+
+  it("re-syncs the MA labels when a card leaves เสร็จสิ้น", async () => {
+    const ctx = setup();
+    // this case starts in the done column, so move(5, 3) is a real status change
+    ctx.issues.findOne.mockResolvedValue(
+      issueRow({ statusId: 4, appId: 7, customerId: 2, customer: { companyId: 5 } }),
+    );
+
+    await ctx.service.move(5, 3, ACTOR);
+
+    expect(ctx.rulesEngine.syncMaLabelsOnStatus).toHaveBeenCalledWith(5, 3);
+  });
 });
 
 describe("IssuesService.movePolicy — the stale rules the board paints from", () => {
@@ -1434,6 +1460,30 @@ describe("IssuesService.findAll — the board's \"สถานะงาน\" fil
     expect(matchingIdsParam(issues)).toEqual([11]);
   });
 
+  it("?maDepleted=1 drops cards whose contract is already expired (วันหมดอายุชนะ)", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockReset();
+    builder.getRawMany
+      .mockResolvedValueOnce([
+        { id: 11, appId: 1, statusId: 2, companyId: 3 }, // latched BUT 3 days past due
+        { id: 12, appId: 9, statusId: 2, companyId: 8 }, // latched, still valid
+      ])
+      .mockResolvedValue([]);
+    apps.maDepletedPairs.mockResolvedValue(new Set(["1:3", "9:8"]));
+    rulesEngine.maDepletedLabel.mockResolvedValue({ id: 5, name: "ชั่วโมง MA หมด", color: "#f44336" });
+    apps.daysLeftForPairs.mockResolvedValue(
+      new Map([
+        ["1:3", -3],
+        ["9:8", 5],
+      ]),
+    );
+
+    await service.findAll(PARAMS, [], null, undefined, { maDepleted: true });
+
+    expect(matchingIdsParam(issues)).toEqual([12]);
+  });
+
   it("?maDepleted=1 matches nothing when the label rule is paused, even with a latched pair", async () => {
     const { service, issues, apps, rulesEngine } = makeService();
     const builder = issues.createQueryBuilder();
@@ -1509,6 +1559,40 @@ describe("IssuesService.findAll — the board's \"สถานะงาน\" fil
     await service.findAll(PARAMS, [], null, undefined, { maExpired: true });
 
     expect(matchingIdsParam(issues)).toEqual([-1]);
+  });
+
+  it("an expired card never returns the hours chip, even with a live latch", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    const builder = issues.createQueryBuilder();
+    // findAll is two-step: ids first, then the hydrated rows
+    builder.getRawMany.mockResolvedValueOnce([{ id: 11 }]);
+    builder.getMany.mockResolvedValue([
+      { id: 11, appId: 1, statusId: 2, customer: { companyId: 3 }, labels: [] },
+    ]);
+    apps.isPairExpired.mockResolvedValue(true);
+    apps.maDepletedPairs.mockResolvedValue(new Set(["1:3"]));
+    rulesEngine.maDepletedLabel.mockResolvedValue({ id: 5, name: "ชั่วโมง MA หมด", color: "#f44336" });
+
+    const result = await service.findAll(PARAMS, [], null, undefined);
+
+    expect(result.data[0]).toMatchObject({ maExpired: true, maDepletedLabel: null });
+  });
+
+  it("a finished card sends NO dynamic MA chips (labels were deleted on the move)", async () => {
+    const { service, issues, apps, rulesEngine } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getRawMany.mockResolvedValueOnce([{ id: 11 }]);
+    builder.getMany.mockResolvedValue([
+      { id: 11, appId: 1, statusId: 4, customer: { companyId: 3 }, labels: [] },
+    ]);
+    apps.isPairExpired.mockResolvedValue(true);
+    apps.maDepletedPairs.mockResolvedValue(new Set(["1:3"]));
+    rulesEngine.maDepletedLabel.mockResolvedValue({ id: 5, name: "ชั่วโมง MA หมด", color: "#f44336" });
+    rulesEngine.maExpiredLabel.mockResolvedValue({ id: 9, name: "MA หมดอายุ", color: "#c62828" });
+
+    const result = await service.findAll(PARAMS, [], null, undefined);
+
+    expect(result.data[0]).toMatchObject({ maDepletedLabel: null, maExpiredLabel: null });
   });
 
   it("ticking several work flags is an OR — every selected signal contributes", async () => {
@@ -2132,5 +2216,158 @@ describe("IssuesService.remove — customer permanent delete", () => {
     await expect(ctx.service.movePolicy()).resolves.toEqual(
       expect.objectContaining({ customerDeleteStatusIds: [1] }),
     );
+  });
+});
+
+describe("IssuesService.findAllDeleted — recycle bin แบบแบ่งหน้า", () => {
+  const row = () => ({
+    id: 5,
+    title: "SMOKE engine fire",
+    statusId: 2,
+    appId: null,
+    customer: null,
+    labels: [],
+    deletedAt: new Date("2026-11-01T00:00:00Z"),
+    deletedBy: 1,
+    deletedByUser: { name: "admin" },
+  });
+
+  it("returns the /issues paginated shape and slices the requested page", async () => {
+    const { service, issues } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getCount.mockResolvedValue(23);
+    builder.getMany.mockResolvedValue([row()]);
+
+    const res = await service.findAllDeleted(undefined, { page: 2, limit: 10 });
+
+    expect(res).toMatchObject({ total: 23, page: 2, limit: 10, totalPages: 3 });
+    expect(builder.offset).toHaveBeenCalledWith(10);
+    expect(builder.limit).toHaveBeenCalledWith(10);
+    expect(res.data[0]).toMatchObject({ id: 5, deletedByName: "admin" });
+  });
+
+  it("a page past the end is empty but keeps the real total", async () => {
+    const { service, issues } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getCount.mockResolvedValue(4);
+
+    const res = await service.findAllDeleted(undefined, { page: 5, limit: 10 });
+
+    expect(res).toEqual({ data: [], total: 4, page: 5, limit: 10, totalPages: 1 });
+    expect(builder.getMany).not.toHaveBeenCalled();
+  });
+
+  it("searches the WHOLE trash server-side, including who/when it was cancelled", async () => {
+    const { service, issues } = makeService();
+    const builder = issues.createQueryBuilder();
+    builder.getCount.mockResolvedValue(1);
+    builder.getMany.mockResolvedValue([row()]);
+
+    await service.findAllDeleted(undefined, { page: 1, limit: 10 }, "  smoke  ");
+
+    const searchCall = builder.andWhere.mock.calls.find(([sql]: unknown[]) =>
+      String(sql).includes("ILIKE"),
+    );
+    expect(searchCall?.[0]).toContain("issue.title ILIKE :q");
+    expect(searchCall?.[0]).toContain("deletedByUser.name ILIKE :q");
+    expect(searchCall?.[0]).toContain("CAST(issue.deleted_at AS TEXT) ILIKE :q");
+    expect(searchCall?.[1]).toEqual({ q: "%smoke%" });
+    // labels/label are already selected by this query — never join twice
+    expect(builder.leftJoin).not.toHaveBeenCalledWith("issue.labels", "labels");
+  });
+
+  it("keeps the same per-row scope as the live list for a restricted user", async () => {
+    const { service, issues, permissions } = makeService();
+    permissions.getUserPermissions.mockResolvedValue([]);
+    const builder = issues.createQueryBuilder();
+    builder.getCount.mockResolvedValue(0);
+
+    await service.findAllDeleted(
+      {
+        id: "2",
+        email: "arthitaya@gmail.com",
+        name: "customer",
+        roleId: 3,
+        roleName: "customer",
+        positionId: null,
+        companyId: null,
+      },
+      { page: 1, limit: 10 },
+    );
+
+    expect(builder.andWhere).toHaveBeenCalledWith(
+      "(issue.programmer_id = :uid OR issue.customer_id = :uid)",
+      { uid: 2 },
+    );
+  });
+});
+
+describe("IssuesService.permanentDelete — recycle bin ลบถาวร", () => {
+  const STAFF = {
+    id: "24",
+    email: "admin@gmail.com",
+    name: "admin",
+    roleId: 1,
+    roleName: "admin",
+    positionId: null,
+    companyId: null,
+  };
+
+  it("hard-deletes a trashed card and cleans its related rows", async () => {
+    const ctx = makeService();
+    ctx.issues.findOne.mockResolvedValue(
+      issueRow({ deletedAt: new Date("2026-11-01T00:00:00Z") }),
+    );
+
+    await expect(ctx.service.permanentDelete(5, STAFF)).resolves.toEqual({
+      deleted: true,
+      permanent: true,
+    });
+
+    expect(ctx.issues.findOne).toHaveBeenCalledWith({
+      where: { id: 5 },
+      withDeleted: true,
+    });
+    expect(ctx.attachments.removeAllForIssue).toHaveBeenCalledWith(5);
+    expect(ctx.txDelete).toHaveBeenCalledTimes(3);
+    // nothing may point at a removed card
+    expect(ctx.notifications.notifyIssueEvent).not.toHaveBeenCalled();
+    expect(ctx.activityLogs.save).not.toHaveBeenCalled();
+    expect(ctx.issues.save).not.toHaveBeenCalled();
+  });
+
+  it("refuses a live card — it must go through the soft-delete route", async () => {
+    const ctx = makeService();
+    ctx.issues.findOne.mockResolvedValue(issueRow({ deletedAt: null }));
+
+    await expect(ctx.service.permanentDelete(5, STAFF)).rejects.toBeInstanceOf(NotFoundException);
+    expect(ctx.attachments.removeAllForIssue).not.toHaveBeenCalled();
+    expect(ctx.txDelete).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unknown id", async () => {
+    const ctx = makeService();
+    ctx.issues.findOne.mockResolvedValue(null);
+
+    await expect(ctx.service.permanentDelete(5, STAFF)).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it("applies the trash list's per-row scope (404 outside it)", async () => {
+    const ctx = makeService();
+    ctx.permissions.getUserPermissions.mockResolvedValue([]);
+    ctx.issues.findOne.mockResolvedValue(
+      issueRow({ deletedAt: new Date(), customerId: 99, programmerId: 99 }),
+    );
+
+    await expect(ctx.service.permanentDelete(5, STAFF)).rejects.toBeInstanceOf(NotFoundException);
+    expect(ctx.txDelete).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when no user is supplied", async () => {
+    const ctx = makeService();
+    ctx.issues.findOne.mockResolvedValue(issueRow({ deletedAt: new Date() }));
+
+    await expect(ctx.service.permanentDelete(5)).rejects.toBeInstanceOf(NotFoundException);
+    expect(ctx.txDelete).not.toHaveBeenCalled();
   });
 });

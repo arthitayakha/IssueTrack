@@ -52,16 +52,16 @@ const EMPTY_PAGE: NotificationPage = { items: [], page: 0, total: 0 };
 type ListStatus = NotificationListStatus;
 
 /**
- * The badge travels alone: one shared `/notifications/count` request in flight
+ * The badge travels alone: one shared `/notifications/notifications-count` request in flight
  * for the whole app, so StrictMode's second effect pass and a Navbar remount on
  * navigation join it instead of firing a duplicate. The inbox ROWS are loaded by
- * the same 10s poll below, so they are fresh even before the bell is opened.
+ * the inbox rows are intentionally not fetched until the bell is opened.
  */
 let countInflight: Promise<number> | null = null;
 function loadCount(): Promise<number> {
   if (!countInflight) {
     countInflight = fetchNotificationCount()
-      .then((res) => res.count)
+      .then((res) => res.notificationsCount)
       .finally(() => {
         countInflight = null;
       });
@@ -225,17 +225,11 @@ export default function Navbar({
     }
   }, []);
 
-  // poll every 10s: badge COUNT + the inbox rows — a safety net under the
-  // real-time stream (covers a missed frame or a reconnect gap)
+  // Fetch the badge once. New notifications update it through the shared SSE
+  // stream below; the inbox itself is fetched only after the bell is opened.
   useEffect(() => {
     void refreshCount();
-    void refreshList();
-    const timer = setInterval(() => {
-      void refreshCount();
-      void refreshList();
-    }, 10_000);
-    return () => clearInterval(timer);
-  }, [refreshCount, refreshList]);
+  }, [refreshCount]);
 
   // A live row lands in the bell and bumps the badge immediately, instead of
   // waiting for the next poll. The toast itself is owned by NotificationProvider.

@@ -28,7 +28,6 @@ import { ApiError } from "@/lib/api";
 import {
   addAppRecord,
   deleteAppRecord,
-  fetchApps,
   updateAppRecord,
   type App,
   type AppCompanyLink,
@@ -112,9 +111,6 @@ export default function AppFormDialog({
 
   // รายการชื่อแอปสำหรับ dropdown — ดึง `GET /apps` ตอนเปิดฟอร์มทั้งสองโหมด
   // (`cancelled` กัน setState หลังไดอะล็อกถูกปิดกลางคัน)
-  const [availableApps, setAvailableApps] = useState<App[]>([]);
-  const [appsLoading, setAppsLoading] = useState(false);
-  const [appsError, setAppsError] = useState(false);
   /** แอปที่เลือกใน dropdown (`0` = ยังไม่เลือก) — บันทึก = เพิ่มข้อมูลให้แอปนั้น */
   const [selectedAppId, setSelectedAppId] = useState(0);
   /** inline error under the app dropdown (one is required) */
@@ -138,25 +134,9 @@ export default function AppFormDialog({
     setFieldErrors({});
   }, [open, record]);
 
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    setAppsLoading(true);
-    setAppsError(false);
-    fetchApps()
-      .then((res) => {
-        if (!cancelled) setAvailableApps(res.data);
-      })
-      .catch(() => {
-        if (!cancelled) setAppsError(true);
-      })
-      .finally(() => {
-        if (!cancelled) setAppsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
+  const availableApps = existingApps;
+  const appsLoading = false;
+  const appsError = false;
 
   /** สถานะอายุที่ชิปจะโชว์ — คำนวณใหม่ทุกครั้งที่ผู้ใช้แก้วันที่ */
   const status = previewExpiryStatus(form.expiresAt);

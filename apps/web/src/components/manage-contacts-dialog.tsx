@@ -23,13 +23,11 @@ import SearchIcon from "@mui/icons-material/Search";
 import { useTranslations } from "next-intl";
 import { Pagination } from "@/components/pagination";
 import { errorMessage } from "@/lib/api";
-import { fetchApps, fetchCompanies } from "@/lib/apps-api";
-import type { App } from "@/lib/apps-api";
 import {
-  fetchHelpCenterContactConfig,
-  fetchProgrammerContacts,
+  fetchContactManagement,
   updateHelpCenterContact,
 } from "@/lib/help-center-api";
+import type { ContactManagementCompany } from "@/lib/help-center-api";
 import type { ContractContact } from "@/lib/notifications-api";
 import { useNotification } from "@/components/notification";
 import { appDialogContentSizing } from "@/components/common/dialog-style";
@@ -375,8 +373,7 @@ export default function ManageContactsDialog({
   const t = useTranslations("SystemReports");
   const { notify } = useNotification();
   const [programmers, setProgrammers] = useState<ContractContact[]>([]);
-  const [companies, setCompanies] = useState<{ id: number; name: string }[]>([]);
-  const [apps, setApps] = useState<App[]>([]);
+  const [companies, setCompanies] = useState<ContactManagementCompany[]>([]);
   const [draftCompany, setDraftCompany] = useState<ContactMap>({});
   const [draftApp, setDraftApp] = useState<ContactMap>({});
   /** บริษัทที่กำลังแก้ (null = หน้ารายการ) */
@@ -386,7 +383,10 @@ export default function ManageContactsDialog({
   const [memberPicker, setMemberPicker] = useState<{ anchor: HTMLElement } | null>(null);
   const [memberSearch, setMemberSearch] = useState("");
   const [listSearch, setListSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [appPage, setAppPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -395,6 +395,8 @@ export default function ManageContactsDialog({
     company: {},
     app: {},
   });
+  const requestKeyRef = useRef<string | null>(null);
+  const configLoadedRef = useRef(false);
 
   /** derived — ไม่เก็บเป็น state เพื่อไม่ให้ stale */
   const dirty =
@@ -402,33 +404,33 @@ export default function ManageContactsDialog({
     !sameMap(draftApp, savedRef.current.app);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      requestKeyRef.current = null;
+      configLoadedRef.current = false;
+      return;
+    }
     let cancelled = false;
+    const requestKey = `${page}|${debouncedSearch.trim()}`;
+    if (requestKeyRef.current === requestKey) return;
+    requestKeyRef.current = requestKey;
     setLoading(true);
-    setEditing(null);
-    setPickerTarget(null);
-    setMemberPicker(null);
-    setMemberSearch("");
-    setListSearch("");
-    setPage(1);
-    setAppPage(1);
-    void Promise.all([
-      fetchProgrammerContacts(),
-      fetchHelpCenterContactConfig(),
-      fetchCompanies(),
-      fetchApps(1, 100),
-    ])
-      .then(([people, contact, companyPage, appPageData]) => {
+    void fetchContactManagement(page, PAGE_SIZE, debouncedSearch)
+      .then((result) => {
         if (cancelled) return;
-        setProgrammers(people);
-        setCompanies(companyPage.data.map((c) => ({ id: c.id, name: c.name })));
-        setApps(appPageData.data);
-        setDraftCompany(contact.contactUsersByCompany);
-        setDraftApp(contact.contactUsersByApp);
-        savedRef.current = {
-          company: contact.contactUsersByCompany,
-          app: contact.contactUsersByApp,
-        };
+        setProgrammers(result.programmers);
+        setCompanies(result.data);
+        setTotal(result.total);
+        setTotalPages(result.totalPages);
+        if (result.page !== page) setPage(result.page);
+        if (!configLoadedRef.current) {
+          setDraftCompany(result.config.contactUsersByCompany);
+          setDraftApp(result.config.contactUsersByApp);
+          savedRef.current = {
+            company: result.config.contactUsersByCompany,
+            app: result.config.contactUsersByApp,
+          };
+          configLoadedRef.current = true;
+        }
       })
       .catch(() => {
         if (!cancelled) notify(t("manageContactsLoadError"), "error");
@@ -439,24 +441,37 @@ export default function ManageContactsDialog({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per open; `notify` from context is not a stable dep
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- notify is not stable
+  }, [open, page, debouncedSearch]);
+
+  useEffect(() => {
+    if (!open) return;
+    setEditing(null);
+    setPickerTarget(null);
+    setMemberPicker(null);
+    setMemberSearch("");
+    setListSearch("");
+    setDebouncedSearch("");
+    setPage(1);
+    setAppPage(1);
+    setTotal(0);
+    setTotalPages(1);
+    configLoadedRef.current = false;
   }, [open]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(listSearch), 300);
+    return () => window.clearTimeout(timer);
+  }, [listSearch]);
 
   /** แอปที่ผูกกับบริษัทนั้น (ตัดราวต่ออายุซ้ำด้วย Set) */
   const appsByCompany = useMemo(() => {
     const map = new Map<number, { id: number; name: string }[]>();
-    for (const app of apps) {
-      const seen = new Set<number>();
-      for (const link of app.companies) {
-        if (seen.has(link.id)) continue;
-        seen.add(link.id);
-        const list = map.get(link.id) ?? [];
-        list.push({ id: app.id, name: app.name });
-        map.set(link.id, list);
-      }
+    for (const company of companies) {
+      map.set(company.id, company.apps);
     }
     return map;
-  }, [apps]);
+  }, [companies]);
 
   /** 1 การ์ดต่อบริษัท — รวมคนจากค่าบริษัท + ทุกแอป (ไม่ซ้ำ) สำหรับแสดง/ค้นหา */
   const companyItems = useMemo(
@@ -473,25 +488,9 @@ export default function ManageContactsDialog({
     [companies, appsByCompany, draftCompany, draftApp],
   );
 
-  const contactMatches = (ids: number[], query: string) =>
-    namesOf(ids, programmers).some((p) => matchesQuery(p, query));
-
-  const filteredCompanies = useMemo(() => {
-    const query = listSearch.trim().toLowerCase();
-    if (!query) return companyItems;
-    return companyItems.filter(
-      ({ company, ids, apps: linked }) =>
-        company.name.toLowerCase().includes(query) ||
-        linked.some((app) => app.name.toLowerCase().includes(query)) ||
-        contactMatches(ids, query) ||
-        linked.some((app) => contactMatches(draftApp[appKey(app.id, company.id)] ?? [], query)),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `contactMatches` is a pure helper over `programmers`
-  }, [companyItems, listSearch, programmers, draftApp]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredCompanies.length / PAGE_SIZE));
+  const filteredCompanies = companyItems;
   const safePage = Math.min(page, totalPages);
-  const visibleCompanies = filteredCompanies.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const visibleCompanies = filteredCompanies;
 
   /** แอปในหน้าย่อยของบริษัท — แบ่งหน้า 10 แอป/หน้า (แถบซ่อนเองถ้าไม่เกิน 1 หน้า) */
   const companyApps = editing ? appsByCompany.get(editing.id) ?? [] : [];
@@ -871,7 +870,7 @@ export default function ManageContactsDialog({
             <Pagination
               page={safePage}
               totalPages={totalPages}
-              total={filteredCompanies.length}
+              total={total}
               limit={PAGE_SIZE}
               onPageChange={setPage}
             />

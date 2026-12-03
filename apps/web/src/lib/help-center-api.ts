@@ -19,6 +19,22 @@ export interface HelpCenterContactConfig {
   updatedAt: string | null;
 }
 
+export interface ContactManagementCompany {
+  id: number;
+  name: string;
+  apps: Array<{ id: number; name: string }>;
+}
+
+export interface ContactManagementResponse {
+  data: ContactManagementCompany[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  programmers: ContractContact[];
+  config: HelpCenterContactConfig;
+}
+
 function getToken(): string | null {
   return useAuthStore.getState().token;
 }
@@ -40,6 +56,20 @@ export function fetchHelpCenterContactConfig(): Promise<HelpCenterContactConfig>
 /** ตัวเลือกโปรแกรมเมอร์ใน dialog "จัดการผู้ติดต่อ" (แอดมินเท่านั้น) */
 export function fetchProgrammerContacts(): Promise<ContractContact[]> {
   return apiFetch<ContractContact[]>("/help-center/programmers", {}, getToken());
+}
+
+export function fetchContactManagement(
+  page = 1,
+  limit = 5,
+  search = "",
+): Promise<ContactManagementResponse> {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  if (search.trim()) params.set("search", search.trim());
+  return apiFetch<ContactManagementResponse>(
+    `/help-center/contact-management?${params.toString()}`,
+    {},
+    getToken(),
+  );
 }
 
 export function updateHelpCenterContact(input: {

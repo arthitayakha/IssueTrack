@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Box, Alert, Button, Step, StepLabel, Stepper } from "@mui/material";
+import { useEffect, useRef, useState } from "react";
+import { Box, Button, Step, StepLabel, Stepper } from "@mui/material";
 import { useTranslations } from "next-intl";
 import { apiFetch, isApiError } from "@/lib/api";
 import { useAuthStore } from "@/lib/auth-store";
@@ -13,14 +13,13 @@ import {
   getFieldLabel,
   isActionCompatible,
   isDropdownFieldType,
-  ruleSignature,
   type RuleDto,
   type RuleOperator,
 } from "@kanban/shared";
 import { fetchCategories, fetchPositions, fetchPriorities, fetchStatuses, fetchUsers } from "@/lib/board-api";
 import { fetchLabels } from "@/lib/labels-api";
 import { useNotification } from "@/components/notification";
-import { createRule, fetchRules, updateRule, type RulePayload } from "@/lib/rules-api";
+import { createRule, updateRule, type RulePayload } from "@/lib/rules-api";
 import TriggerPicker, { slotKey, type SlotValues } from "./trigger-picker";
 import ActionPicker from "./action-picker";
 import RuleReview from "./rule-review";
@@ -86,7 +85,8 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
   const [refs, setRefs] = useState<ReferenceData>(EMPTY_REFERENCES);
   // the stored rules, used to spot a copy before Save (GET /rules — needs
   // automation.view; an empty list just means we fall back to the API's 409)
-  const [existingRules, setExistingRules] = useState<RuleDto[]>([]);
+  const loadedReferences = useRef(new Set<string>());
+  const referenceRequests = useRef(new Map<string, Promise<void>>());
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
 
@@ -100,6 +100,9 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
   );
 
   useEffect(() => {
+    // Reference data is loaded lazily after a trigger/action or dropdown is used.
+    return;
+    /*
     let cancelled = false;
     Promise.allSettled([
       fetchStatuses(),
@@ -130,11 +133,65 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     return () => {
       cancelled = true;
     };
+    */
   }, [token]);
 
   const trigger = triggerKey ? getTriggerByKey(triggerKey) : undefined;
   const template = trigger?.templates.find((tp) => tp.key === templateKey);
   const action = actionKey ? getActionByKey(actionKey) : undefined;
+
+  function referenceKey(type: string): string | null {
+    return ["status", "user", "position", "priority", "category", "label", "role"].includes(type)
+      ? type
+      : null;
+  }
+
+  function ensureReference(type: string): void {
+    const key = referenceKey(type);
+    if (!key || loadedReferences.current.has(key)) return;
+    const existing = referenceRequests.current.get(key);
+    if (existing) return;
+
+    let request: Promise<unknown>;
+    switch (key) {
+      case "status": request = fetchStatuses(); break;
+      case "user": request = fetchUsers(); break;
+      case "position": request = fetchPositions(); break;
+      case "priority": request = fetchPriorities(); break;
+      case "category": request = fetchCategories(); break;
+      case "label": request = fetchLabels(); break;
+      case "role": request = fetchRoleNames(token); break;
+      default: return;
+    }
+
+    const promise = request.then((result) => {
+      setRefs((previous) => {
+        if (key === "role") return { ...previous, roles: result as string[] };
+        const data = (result as { data: unknown[] }).data;
+        switch (key) {
+          case "status": return { ...previous, statuses: data as ReferenceData["statuses"] };
+          case "user": return { ...previous, users: data as ReferenceData["users"] };
+          case "position": return { ...previous, positions: data as ReferenceData["positions"] };
+          case "priority": return { ...previous, priorities: data as ReferenceData["priorities"] };
+          case "category": return { ...previous, categories: data as ReferenceData["categories"] };
+          case "label": return { ...previous, labels: data as ReferenceData["labels"] };
+          default: return previous;
+        }
+      });
+      loadedReferences.current.add(key);
+    }).catch(() => {
+      // Optional reference endpoints fail open; raw ids remain usable.
+    }).finally(() => {
+      referenceRequests.current.delete(key);
+    });
+    referenceRequests.current.set(key, promise);
+  }
+
+  useEffect(() => {
+    template?.slots.forEach((slot) => ensureReference(slot.type));
+    Object.values(action?.configSchema ?? {}).forEach((schema) => ensureReference(schema.type));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [triggerKey, templateKey, actionKey]);
 
   function handleTriggerChange(key: string, tplKey?: string) {
     const nextTemplate = tplKey ?? getTriggerByKey(key)?.templates[0]?.key ?? null;
@@ -248,16 +305,6 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
    * same trigger + action with ANOTHER status is not a copy and can be added.
    * A rule never collides with the one being edited (`initialRule`).
    */
-  const payloadSignature = ruleSignature({
-    triggerKey: triggerKey ?? "",
-    templateKey,
-    actionKey: actionKey ?? "",
-    actionConfig,
-    conditions: builtConditions,
-  });
-  const duplicateRule = existingRules.find(
-    (rule) => rule.id !== initialRule?.id && ruleSignature(rule) === payloadSignature,
-  );
   const conditionRows = builtConditions.map((c) => ({
     label: getFieldLabel(c.field),
     operator: String(c.operator),
@@ -420,6 +467,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
             refs={refs}
             onTriggerChange={handleTriggerChange}
             onSlotChange={(slot, value) => setSlotValues((prev) => ({ ...prev, [slot]: value }))}
+            onNeedReference={ensureReference}
           />
         )}
 
@@ -432,6 +480,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
             refs={refs}
             onActionChange={handleActionChange}
             onConfigChange={(key, value) => setActionConfig((prev) => ({ ...prev, [key]: value }))}
+            onNeedReference={ensureReference}
           />
         )}
 
@@ -444,12 +493,6 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
           />
         )}
       </Box>
-
-      {duplicateRule && (
-        <Alert severity="warning" sx={{ mt: 2 }}>
-          {t("duplicate", { name: duplicateRule.name })}
-        </Alert>
-      )}
 
       <Box
         sx={{
@@ -475,8 +518,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
         ) : (
           <Button
             variant="contained"
-            // a copy cannot be saved — the Alert above says which rule it is
-            disabled={saving || Boolean(duplicateRule)}
+            disabled={saving}
             onClick={handleSave}
           >
             {initialRule ? t("saveEdit") : t("save")}

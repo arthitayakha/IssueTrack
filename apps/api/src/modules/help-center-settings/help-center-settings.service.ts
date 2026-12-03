@@ -1,7 +1,9 @@
-import { BadRequestException, Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { In, Repository } from "typeorm";
 import { AppCompany } from "../apps/entities/app-company.entity";
+import { App } from "../apps/entities/app.entity";
+import { Company } from "../companies/entities/company.entity";
 import { User } from "../auth/entities/user.entity";
 import { HelpCenterSettings } from "./entities/help-center-settings.entity";
 import type { UpdateHelpCenterSettingsDto } from "./dto/help-center-settings.dto";
@@ -61,7 +63,65 @@ export class HelpCenterSettingsService {
     private readonly users: Repository<User>,
     @InjectRepository(AppCompany)
     private readonly appCompanies: Repository<AppCompany>,
+    @InjectRepository(App)
+    @Optional() private readonly apps?: Repository<App>,
+    @InjectRepository(Company)
+    @Optional() private readonly companies?: Repository<Company>,
   ) {}
+
+  async contactManagement(page = 1, limit = 5, search = "") {
+    const safeLimit = Math.min(5, Math.max(1, Math.trunc(limit) || 5));
+    const safePage = Math.max(1, Math.trunc(page) || 1);
+    const [companies, links, apps, programmers, config] = await Promise.all([
+      this.companies!.find({ order: { id: "ASC" } }),
+      this.appCompanies.find({ order: { id: "ASC" } }),
+      this.apps!.find({ order: { id: "ASC" } }),
+      this.programmers(),
+      this.config(),
+    ]);
+
+    const appNames = new Map(apps.map((app) => [app.id, app.name]));
+    const programmerNames = new Map(
+      programmers.map((person) => [person.userId, `${person.name} ${person.email ?? ""}`.toLowerCase()]),
+    );
+    const appsByCompany = new Map<number, Array<{ id: number; name: string }>>();
+    for (const link of links) {
+      const name = appNames.get(link.appId);
+      if (!name) continue;
+      const current = appsByCompany.get(link.companyId) ?? [];
+      if (!current.some((app) => app.id === link.appId)) current.push({ id: link.appId, name });
+      appsByCompany.set(link.companyId, current);
+    }
+
+    const query = search.trim().toLowerCase();
+    const matchesContacts = (ids: number[]) =>
+      ids.some((id) => programmerNames.get(id)?.includes(query));
+    const filtered = companies.filter((company) => {
+      if (!query) return true;
+      const companyApps = appsByCompany.get(company.id) ?? [];
+      const companyIds = config.contactUsersByCompany[String(company.id)] ?? [];
+      return (
+        company.name.toLowerCase().includes(query) ||
+        companyApps.some((app) => app.name.toLowerCase().includes(query)) ||
+        matchesContacts(companyIds) ||
+        companyApps.some((app) =>
+          matchesContacts(config.contactUsersByApp[appContactKey(app.id, company.id)] ?? []),
+        )
+      );
+    });
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+    const currentPage = Math.min(safePage, totalPages);
+    const start = (currentPage - 1) * safeLimit;
+    const data = filtered.slice(start, start + safeLimit).map((company) => ({
+      id: company.id,
+      name: company.name,
+      apps: appsByCompany.get(company.id) ?? [],
+    }));
+
+    return { data, total, page: currentPage, limit: safeLimit, totalPages, programmers, config };
+  }
 
   /**
    * รายชื่อที่ลูกค้าเห็นจริง · `companyId` มาจาก JWT (`AuthUser.companyId`)

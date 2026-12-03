@@ -40,6 +40,16 @@ export class HelpCenterSettingsController {
     return this.service.config();
   }
 
+  @Get("contact-management")
+  @Permissions("system.update")
+  contactManagement(@Query("page") page?: string, @Query("limit") limit?: string, @Query("search") search?: string) {
+    return this.service.contactManagement(
+      Number.parseInt(page ?? "1", 10),
+      Number.parseInt(limit ?? "5", 10),
+      search ?? "",
+    );
+  }
+
   /** ตัวเลือกโปรแกรมเมอร์สำหรับ dialog "จัดการผู้ติดต่อ" บน /systems */
   @Get("programmers")
   @Permissions("system.update")

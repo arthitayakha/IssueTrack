@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Between, FindOptionsWhere, LessThanOrEqual, Like, MoreThanOrEqual, Repository } from "typeorm";
+import { Between, Brackets, FindOptionsWhere, LessThanOrEqual, Like, MoreThanOrEqual, Repository } from "typeorm";
 import type {
   RuleActivityDto,
   RuleCondition as RuleConditionDto,
@@ -90,7 +90,7 @@ export class RulesService {
    * once per request, not once per rule. Other reads keep the stored name —
    * create/update responses must echo back exactly what the caller saved.
    */
-  private toDto(rule: Rule, resolver?: RuleNameResolver): RuleDto {
+  private toDto(rule: Rule, resolver?: RuleNameResolver, includeDisplay = false): RuleDto {
     const conditions: RuleConditionDto[] = [...(rule.conditions ?? [])]
       .sort((a, b) => a.position - b.position)
       .map((c) => ({
@@ -98,6 +98,7 @@ export class RulesService {
         operator: (c.operator ?? "=") as RuleOperator,
         value: c.value,
         position: c.position,
+        ...(resolver && includeDisplay ? { displayValue: resolver.resolve(c.field, c.value) } : {}),
       }));
     return {
       id: rule.id,
@@ -107,6 +108,14 @@ export class RulesService {
       category: rule.category ?? "",
       actionKey: rule.actionKey,
       actionConfig: (rule.actionConfig ?? {}) as Record<string, unknown>,
+      actionConfigDisplay: resolver && includeDisplay
+        ? Object.fromEntries(
+            Object.entries(rule.actionConfig ?? {}).map(([key, value]) => [
+              key,
+              resolver.resolveActionValue(key, value),
+            ]),
+          )
+        : undefined,
       conditions,
       isActive: rule.isActive,
       stopOnError: rule.stopOnError,
@@ -125,6 +134,57 @@ export class RulesService {
     // master-data must update every rule that mentions it, even an old row
     // whose stored snapshot still says "Review"
     return rules.map((rule) => this.toDto(rule, resolver));
+  }
+
+  async findPage(query: {
+    page?: string;
+    limit?: string;
+    isActive?: string;
+    search?: string;
+    category?: string;
+    actionKey?: string;
+  }): Promise<Paginated<RuleDto> & { counts: { all: number; active: number; inactive: number } }> {
+    const params = normalizePagination(query);
+    const search = query.search?.trim().toLowerCase();
+    const category = query.category && query.category !== "all" ? query.category : undefined;
+    const actionKey = query.actionKey && query.actionKey !== "all" ? query.actionKey : undefined;
+    const active = query.isActive === "true" ? true : query.isActive === "false" ? false : undefined;
+
+    const applyFilters = (qb: ReturnType<Repository<Rule>["createQueryBuilder"]>, includeActive: boolean) => {
+      if (includeActive && active !== undefined) qb.andWhere("rule.is_active = :active", { active });
+      if (category) qb.andWhere("rule.category = :category", { category });
+      if (actionKey) qb.andWhere("rule.action_key = :actionKey", { actionKey });
+      if (search) {
+        qb.andWhere(
+          new Brackets((where) =>
+            where
+              .where("LOWER(rule.name) LIKE :search", { search: `%${search}%` })
+              .orWhere("LOWER(rule.trigger_key) LIKE :search", { search: `%${search}%` })
+              .orWhere("LOWER(rule.action_key) LIKE :search", { search: `%${search}%` }),
+          ),
+        );
+      }
+      return qb;
+    };
+
+    const base = () => applyFilters(this.rules.createQueryBuilder("rule"), true);
+    const countBase = () => applyFilters(this.rules.createQueryBuilder("rule"), false);
+    const [rows, total, all, activeCount, inactiveCount, resolver] = await Promise.all([
+      base().orderBy("rule.created_at", "DESC").skip((params.page - 1) * params.limit).take(params.limit).getMany(),
+      base().getCount(),
+      countBase().getCount(),
+      countBase().andWhere("rule.is_active = true").getCount(),
+      countBase().andWhere("rule.is_active = false").getCount(),
+      this.loadNameResolver(),
+    ]);
+    return {
+      data: rows.map((rule) => this.toDto(rule, resolver, true)),
+      total,
+      page: params.page,
+      limit: params.limit,
+      totalPages: Math.max(1, Math.ceil(total / params.limit)),
+      counts: { all, active: activeCount, inactive: inactiveCount },
+    };
   }
 
   async findOne(id: number): Promise<RuleDto> {
@@ -315,21 +375,31 @@ export class RulesService {
   /**
    * Rule audit trail for /automation/runs and the reports page — who
    * created/edited/deleted a rule, newest first, optionally filtered to one
-   * rule and/or a date range (createdFrom/createdTo, yyyy-mm-dd). Reads the
-   * shared `activity_logs` table; only `rule.*` rows (card activity lives
-   * there too).
+   * rule, actor, action and/or a date range (createdFrom/createdTo, yyyy-mm-dd).
+   * Reads the shared `activity_logs` table; only `rule.*` rows (card activity
+   * lives there too).
    */
   async findActivity(query: {
     ruleId?: string;
     page?: string;
     limit?: string;
+    action?: string;
+    actorId?: string;
     createdFrom?: string;
     createdTo?: string;
   }): Promise<Paginated<RuleActivityDto>> {
     const params = normalizePagination(query);
     const ruleId = Number(query.ruleId);
-    const where: FindOptionsWhere<ActivityLog> = { action: Like("rule.%") };
+    const actorId = Number(query.actorId);
+    const allowedActions = new Set(["rule.created", "rule.updated", "rule.deleted"]);
+    const action =
+      typeof query.action === "string" && allowedActions.has(query.action)
+        ? query.action
+        : undefined;
+
+    const where: FindOptionsWhere<ActivityLog> = { action: action ?? Like("rule.%") };
     if (query.ruleId !== undefined && Number.isFinite(ruleId)) where.entityId = ruleId;
+    if (query.actorId !== undefined && Number.isFinite(actorId)) where.actorId = actorId;
 
     const dayStart = (v?: string): Date | null => {
       if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
@@ -369,6 +439,7 @@ export class RulesService {
         action: log.action,
         ruleId: log.entityId,
         ruleName,
+        actorId: log.actorId ?? log.actor?.id ?? null,
         actorName: log.actor?.name ?? null,
         actorRole: log.actor?.role?.name ?? null,
         createdAt: new Date(log.createdAt).toISOString(),
@@ -382,5 +453,33 @@ export class RulesService {
       limit: params.limit,
       totalPages: Math.max(1, Math.ceil(total / params.limit)),
     };
+  }
+
+  /**
+   * Distinct performers who appear in the rule audit trail — used by the
+   * run-history actor filter. Guarded by automation.view like the activity
+   * endpoint itself, so it does not depend on user.view.
+   */
+  async findActivityActors(): Promise<Array<{ id: number; name: string; role: string | null }>> {
+    const rows = await this.activityLogs
+      .createQueryBuilder("log")
+      .innerJoin("log.actor", "actor")
+      .leftJoin("actor.role", "role")
+      .select("actor.id", "id")
+      .addSelect("actor.name", "name")
+      .addSelect("role.name", "role")
+      .where("log.action LIKE :prefix", { prefix: "rule.%" })
+      .andWhere("log.actor_id IS NOT NULL")
+      .groupBy("actor.id")
+      .addGroupBy("actor.name")
+      .addGroupBy("role.name")
+      .orderBy("actor.name", "ASC")
+      .getRawMany<{ id: number | string; name: string; role: string | null }>();
+
+    return rows.map((row) => ({
+      id: Number(row.id),
+      name: row.name,
+      role: row.role ?? null,
+    }));
   }
 }

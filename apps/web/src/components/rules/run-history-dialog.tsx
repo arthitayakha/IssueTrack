@@ -19,11 +19,13 @@ import {
 } from "@mui/material";
 import CloseIcon from "@mui/icons-material/Close";
 import CheckIcon from "@mui/icons-material/Check";
-import RefreshIcon from "@mui/icons-material/Refresh";
+import { ExportButton } from "@/components/export-button";
+import { DateRangeIconButton, type DateRangeValue } from "@/components/date-range-select";
 import HistoryIcon from "@mui/icons-material/History";
 import { useLocale, useTranslations } from "next-intl";
-import { fetchRuleActivity, fetchRules } from "@/lib/rules-api";
-import type { PaginatedActivity } from "@/lib/rules-api";
+import { fetchRuleActivity, fetchRuleActivityActors } from "@/lib/rules-api";
+import type { PaginatedActivity, RuleActivityActor } from "@/lib/rules-api";
+import { exportRuleActivityPdf } from "@/lib/rule-activity-pdf";
 import { errorMessage } from "@/lib/api";
 import { Pagination } from "@/components/pagination";
 import DataTable, {
@@ -32,7 +34,7 @@ import DataTable, {
   DataTableRow,
   DataTableCell,
 } from "@/components/data-table";
-import type { RuleActivityDto, RuleDto } from "@kanban/shared";
+import type { RuleActivityDto } from "@kanban/shared";
 import { timeAgo } from "@/lib/time-ago";
 
 const PAGE_SIZE = 10;
@@ -132,19 +134,23 @@ export default function RunHistoryDialog({ onClose }: RunHistoryDialogProps) {
   };
 
   const [activity, setActivity] = useState<PaginatedActivity | null>(null);
-  const [rules, setRules] = useState<RuleDto[]>([]);
-  const [ruleFilter, setRuleFilter] = useState<string>("all");
+  const [actors, setActors] = useState<RuleActivityActor[]>([]);
+  const [actionFilter, setActionFilter] = useState<string>("all");
+  const [actorFilter, setActorFilter] = useState<string>("all");
+  const [dateRange, setDateRange] = useState<DateRangeValue>({ from: "", to: "" });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
-  // rule list only feeds the filter dropdown — its failure must not hide history
+  // distinct performers for actor filter — fail-open like the rule dropdown
   useEffect(() => {
     let cancelled = false;
-    fetchRules()
+    fetchRuleActivityActors()
       .then((data) => {
-        if (!cancelled) setRules(data);
+        if (!cancelled) setActors(data);
       })
       .catch(() => undefined);
     return () => {
@@ -161,7 +167,10 @@ export default function RunHistoryDialog({ onClose }: RunHistoryDialogProps) {
         const data = await fetchRuleActivity({
           page,
           limit: PAGE_SIZE,
-          ...(ruleFilter === "all" ? {} : { ruleId: Number(ruleFilter) }),
+          ...(actionFilter === "all" ? {} : { action: actionFilter }),
+          ...(actorFilter === "all" ? {} : { actorId: Number(actorFilter) }),
+          ...(dateRange.from ? { createdFrom: dateRange.from } : {}),
+          ...(dateRange.to ? { createdTo: dateRange.to } : {}),
         });
         if (!cancelled) setActivity(data);
       } catch (err) {
@@ -175,11 +184,75 @@ export default function RunHistoryDialog({ onClose }: RunHistoryDialogProps) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ruleFilter, page, reloadKey]);
+  }, [actionFilter, actorFilter, dateRange.from, dateRange.to, page, reloadKey]);
+
+  async function loadAllActivity(): Promise<RuleActivityDto[]> {
+    const base = {
+      ...(actionFilter === "all" ? {} : { action: actionFilter }),
+      ...(actorFilter === "all" ? {} : { actorId: Number(actorFilter) }),
+      ...(dateRange.from ? { createdFrom: dateRange.from } : {}),
+      ...(dateRange.to ? { createdTo: dateRange.to } : {}),
+    };
+    const first = await fetchRuleActivity({ ...base, page: 1, limit: 100 });
+    const rows: RuleActivityDto[] = [...first.data];
+    for (let p = 2; p <= first.totalPages; p += 1) {
+      const next = await fetchRuleActivity({ ...base, page: p, limit: 100 });
+      rows.push(...next.data);
+    }
+    return rows;
+  }
 
   function actionLabel(action: string): string {
     const style = ACTION_STYLE[action];
     return style ? tRuns(style.key) : action;
+  }
+
+  async function handleExportPdf() {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const rows = await loadAllActivity();
+      const actionLabelText =
+        actionFilter === "all"
+          ? tRuns("filterAllActions")
+          : actionLabel(actionFilter);
+      const actorLabel =
+        actorFilter === "all"
+          ? tRuns("filterAllActors")
+          : (actors.find((a) => String(a.id) === actorFilter)?.name ?? tRuns("filterAllActors"));
+      const dateLabel =
+        dateRange.from || dateRange.to
+          ? `${dateRange.from || "…"} – ${dateRange.to || "…"}`
+          : tRuns("filterAllDates");
+      const stamp = new Date().toISOString().slice(0, 10);
+      await exportRuleActivityPdf({
+        rows,
+        locale,
+        title: tRuns("title"),
+        generatedLine: tRuns("exportedAt", {
+          date: new Date().toLocaleString(locale, { dateStyle: "short", timeStyle: "short" }),
+        }),
+        filterLines: [
+          `${tRuns("filterAction")}: ${actionLabelText}`,
+          `${tRuns("filterActor")}: ${actorLabel}`,
+          `${tRuns("filterDate")}: ${dateLabel}`,
+        ],
+        total: rows.length,
+        filename: `automation-runs-${stamp}.pdf`,
+        labels: {
+          time: tRuns("columnTime"),
+          actor: tRuns("columnActor"),
+          action: tRuns("columnAction"),
+          rule: tRuns("columnRule"),
+          total: tRuns("total", { count: rows.length }),
+        },
+        actionLabel,
+      });
+    } catch (err) {
+      setExportError(errorMessage(err, tRuns("exportFailed")));
+    } finally {
+      setExporting(false);
+    }
   }
 
   return (
@@ -240,59 +313,105 @@ export default function RunHistoryDialog({ onClose }: RunHistoryDialogProps) {
           p: { xs: 2, sm: 2.5 },
         }}
       >
-        {/* toolbar ตรึงบน — เปลี่ยนกฎกรอง/รีเฟรชได้โดยไม่ต้องเลื่อนตาราง
-            `mt` = ช่องว่างใต้หัวป๊อปอัพ (เดิมชิดเส้นขอบ DialogTitle พอดีเพราะ
-            MUI สั่ง padding-top: 0 — ดู comment ข้างบน; margin ใน flex container
-            ไม่ collapse จึงได้ระยะเต็ม ๆ) */}
+        {/* toolbar ตรึงบน — ฟิลเตอร์มีผลทั้งตารางและ PDF export */}
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: { xs: 2, sm: 2.5 }, mb: 2, flexWrap: "wrap" }}>
           <Select
             size="small"
-            value={ruleFilter}
+            value={actionFilter}
             onChange={(e) => {
-              setRuleFilter(e.target.value);
+              setActionFilter(e.target.value);
               setPage(1);
             }}
-            aria-label={tRuns("filterAll")}
+            aria-label={tRuns("filterAction")}
             renderValue={(raw) => {
-              const value = typeof raw === "string" ? raw : "";
+              const value = typeof raw === "string" ? raw : "all";
               const label =
-                value === "all"
-                  ? tRuns("filterAll")
-                  : (rules.find((r) => String(r.id) === value)?.name ?? tRuns("filterAll"));
+                value === "all" ? tRuns("filterAllActions") : actionLabel(value);
               return <Typography sx={PILL_VALUE_SX}>{label}</Typography>;
             }}
             MenuProps={pillMenuProps}
             sx={PILL_SELECT_SX}
           >
             {[
-              { key: "all", label: tRuns("filterAll") },
-              ...rules.map((r) => ({ key: String(r.id), label: r.name })),
+              { key: "all", label: tRuns("filterAllActions") },
+              { key: "rule.created", label: tRuns("actionCreated") },
+              { key: "rule.updated", label: tRuns("actionUpdated") },
+              { key: "rule.deleted", label: tRuns("actionDeleted") },
             ].map((o) => (
               <MenuItem key={o.key} value={o.key} sx={PILL_ITEM_SX}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0, flex: 1 }}>
                   <Typography sx={PILL_ROW_TEXT_SX}>{o.label}</Typography>
-                  {ruleFilter === o.key && (
-                    <CheckIcon
-                      sx={{ fontSize: 16, ml: "auto", flexShrink: 0, color: "primary.main" }}
-                    />
+                  {actionFilter === o.key && (
+                    <CheckIcon sx={{ fontSize: 16, ml: "auto", flexShrink: 0, color: "primary.main" }} />
                   )}
                 </Box>
               </MenuItem>
             ))}
           </Select>
-          <Button
-            variant="outlined"
-            startIcon={<RefreshIcon />}
-            onClick={() => setReloadKey((k) => k + 1)}
+
+          <Select
+            size="small"
+            value={actorFilter}
+            onChange={(e) => {
+              setActorFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label={tRuns("filterActor")}
+            renderValue={(raw) => {
+              const value = typeof raw === "string" ? raw : "all";
+              const label =
+                value === "all"
+                  ? tRuns("filterAllActors")
+                  : (actors.find((a) => String(a.id) === value)?.name ?? tRuns("filterAllActors"));
+              return <Typography sx={PILL_VALUE_SX}>{label}</Typography>;
+            }}
+            MenuProps={pillMenuProps}
+            sx={PILL_SELECT_SX}
           >
-            {tRuns("refresh")}
-          </Button>
-          {activity && (
-            <Typography variant="body2" color="text.secondary">
-              {tRuns("total", { count: activity.total })}
-            </Typography>
-          )}
+            {[
+              { key: "all", label: tRuns("filterAllActors") },
+              ...actors.map((a) => ({ key: String(a.id), label: a.name })),
+            ].map((o) => (
+              <MenuItem key={o.key} value={o.key} sx={PILL_ITEM_SX}>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0, flex: 1 }}>
+                  <Typography sx={PILL_ROW_TEXT_SX}>{o.label}</Typography>
+                  {actorFilter === o.key && (
+                    <CheckIcon sx={{ fontSize: 16, ml: "auto", flexShrink: 0, color: "primary.main" }} />
+                  )}
+                </Box>
+              </MenuItem>
+            ))}
+          </Select>
+
+          <DateRangeIconButton
+            value={dateRange}
+            onChange={(next) => {
+              setDateRange(next);
+              setPage(1);
+            }}
+          />
+
+          <Box sx={{ ml: "auto", display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
+            {activity && (
+              <Typography variant="body2" color="text.secondary">
+                {tRuns("total", { count: activity.total })}
+              </Typography>
+            )}
+            <ExportButton
+              label={tRuns("exportPdf")}
+              actions={[{ key: "pdf", label: tRuns("exportPdf"), onClick: handleExportPdf }]}
+              loading={exporting}
+              loadingLabel={tRuns("exporting")}
+              disabled={!activity || activity.total === 0}
+            />
+          </Box>
         </Box>
+
+        {exportError && (
+          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setExportError(null)}>
+            {exportError}
+          </Alert>
+        )}
 
         {/* กล่องตารางเลื่อนกลาง (flex:1 + minHeight:0 + overflowY) — โหลด/พัง/ว่าง/ตาราง
             อยู่ในกลองนี้ทั้งหมด ให้ pagination ด้านล่างเป็นคนตรึงขอบป๊อปอัพ */}

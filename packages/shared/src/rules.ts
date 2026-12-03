@@ -69,6 +69,8 @@ export interface RuleCondition {
   operator: RuleOperator;
   value: unknown;
   position?: number;
+  /** Human-readable value resolved by the API for list rendering. */
+  displayValue?: string;
 }
 
 export interface RuleTemplateSlotDef {
@@ -119,6 +121,8 @@ export interface RuleDto {
   category: string;
   actionKey: string;
   actionConfig: Record<string, unknown>;
+  /** Human-readable action config values, keyed like actionConfig. */
+  actionConfigDisplay?: Record<string, string>;
   conditions: RuleCondition[];
   isActive: boolean;
   stopOnError: boolean;
@@ -134,6 +138,7 @@ export interface RuleActivityDto {
   action: string;
   ruleId: number | null;
   ruleName: string | null;
+  actorId: number | null;
   actorName: string | null;
   actorRole: string | null;
   createdAt: string;
