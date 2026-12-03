@@ -210,6 +210,7 @@ describe("getPickerActions — wizard step ② list", () => {
         "issue.lock",
         "issue.require_task_type",
         "issue.customer_delete_status",
+        "issue.customer_edit_status",
         "issue.open_analysis",
         "issue.open_resolution",
         "issue.add_label",
@@ -223,6 +224,7 @@ describe("getPickerActions — wizard step ② list", () => {
       ["issue.moved", "moved_from", [
         "issue.require_task_type",
         "issue.customer_delete_status",
+        "issue.customer_edit_status",
         "issue.open_analysis",
         "issue.open_resolution",
         "issue.add_label",

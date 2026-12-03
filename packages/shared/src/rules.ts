@@ -425,6 +425,22 @@ export const RULE_ACTIONS: RuleActionDef[] = [
     // (just like the status lock), so the wizard has a single dropdown.
   },
   {
+    // Same read-at-write shape as `issue.customer_delete_status`, but scoped
+    // to EDITING: the status where a customer may change the title /
+    // description of their own card is picked in STEP ① (the `to_status`
+    // condition), so this switch can move independently of the delete one.
+    // Pausing it falls back to the entry column — fail-safe, never "anywhere".
+    key: "issue.customer_edit_status",
+    category: "card",
+    status: "supported",
+    label: { th: "กำหนดสถานะที่ลูกค้าแก้หัวข้อ/คำอธิบายได้", en: "Set status where customers may edit title/description" },
+    description: {
+      th: "ลูกค้าแก้หัวข้อและคำอธิบายของงานตัวเองได้เฉพาะงานที่อยู่ในสถานะที่เลือกไว้ในขั้นที่ ① (เมื่อการ์ดถูกลากไปยัง ...) — สถานะอื่นแก้ไม่ได้, pause กฎเมื่อไหร่กลับไปใช้คอลัมน์แรกตามเดิม",
+      en: "Customers may edit the title and description of their own cards only in the status picked in step ① (when a card is moved to ...) — other statuses are refused; pause the rule to fall back to the first column",
+    },
+    // No configSchema — the status comes from step ①'s `to_status` condition.
+  },
+  {
     // acts as an on/off switch, not a per-event action: while any rule with
     // this key is active the server refuses a drag that skips a column, and
     // pausing it brings free dragging back. Its conditions are ignored on
@@ -691,10 +707,15 @@ export const INVALID_ACTION_COMBOS: Array<{ trigger: string; action: string }> =
 const MOVE_GUARD_ACTIONS = new Set(["issue.move_step_only", "issue.require_task_type"]);
 
 /**
- * The customer-delete switch — also a status picker read before a write, so it
- * travels with the other read-at-write guards and is never fired as an event.
+ * The customer status switches — status pickers read before a write (delete /
+ * edit), so they travel with the other read-at-write guards and are never
+ * fired as an event. Each is a separate switch so changing where a customer
+ * may delete never silently changes where they may edit, and vice versa.
  */
-const DELETE_GUARD_ACTIONS = new Set(["issue.customer_delete_status"]);
+const CUSTOMER_SCOPE_ACTIONS = new Set([
+  "issue.customer_delete_status",
+  "issue.customer_edit_status",
+]);
 
 /**
  * The board-policy actions — read at query time (border/sweep/SQL filter),
@@ -732,6 +753,7 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
     "issue.lock",
     "issue.require_task_type",
     "issue.customer_delete_status",
+    "issue.customer_edit_status",
     "issue.open_analysis",
     "issue.open_resolution",
     "issue.add_label",
@@ -745,6 +767,7 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
   moved_from: new Set([
     "issue.require_task_type",
     "issue.customer_delete_status",
+    "issue.customer_edit_status",
     "issue.open_analysis",
     "issue.open_resolution",
     "issue.add_label",
@@ -769,6 +792,8 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
 export const UNIQUE_ACTIVE_ACTIONS = new Set([
   "issue.move_step_only",
   "issue.require_task_type",
+  "issue.customer_delete_status",
+  "issue.customer_edit_status",
 ]);
 
 function templateActionSet(triggerKey: string | null, templateKey?: string | null): ReadonlySet<string> | null {
@@ -801,9 +826,9 @@ export function isActionCompatible(
   if (BOARD_POLICY_ACTIONS.has(actionKey)) return false;
   // a move guard only makes sense on the way into a move (`issue.moved`)
   if (MOVE_GUARD_ACTIONS.has(actionKey)) return triggerKey === "issue.moved";
-  // same for the delete switch — it is read when a delete is attempted, not
-  // fired by any event, so it must not become a global rule on another trigger
-  if (DELETE_GUARD_ACTIONS.has(actionKey)) return triggerKey === "issue.moved";
+  // same for the customer status switches — read when a delete / edit is
+  // attempted, not fired by any event, so they must not become global rules
+  if (CUSTOMER_SCOPE_ACTIONS.has(actionKey)) return triggerKey === "issue.moved";
   return !INVALID_ACTION_COMBOS.some((c) => c.trigger === triggerKey && c.action === actionKey);
 }
 
@@ -813,6 +838,7 @@ export const RULE_ACTION_RECOMMENDATIONS: Record<string, string[]> = {
     "issue.move_step_only",
     "issue.require_task_type",
     "issue.customer_delete_status",
+    "issue.customer_edit_status",
     "work_session.start",
     "work_session.stop",
     "work_session.reset",

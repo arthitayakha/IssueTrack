@@ -107,6 +107,8 @@ function makeService() {
     hideStaleRules: jest.fn().mockResolvedValue([]),
     // customer delete switch: no status configured → entry-column fallback
     customerDeleteStatuses: jest.fn().mockResolvedValue([]),
+    // customer edit switch: separate from delete — no status → entry-column fallback
+    customerEditStatuses: jest.fn().mockResolvedValue([]),
     // no `ma.depleted → add_label` rule by default (no card chip)
     maDepletedLabel: jest.fn().mockResolvedValue(null),
     // and no `ma.expired → add_label` rule (contract expiry is a separate signal)
@@ -660,6 +662,7 @@ describe("IssuesService.movePolicy — what the card menu keys off", () => {
       unlockAvailable: true,
       requireTaskTypeStatusIds: [1, 2],
       customerDeleteStatusIds: [],
+      customerEditStatusIds: [],
       staleRules: [],
       hideStaleRules: [],
     });
@@ -871,6 +874,56 @@ describe("IssuesService.update — fill-ins change only where the rule opens the
 
     await expect(service.update(5, { analysisCause: "x" }, ACTOR)).rejects.toBeInstanceOf(
       BadRequestException,
+    );
+    expect(issues.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("IssuesService.update — title/description are customer-only", () => {
+  const customer = { actorId: 2, actorName: "c", actorRole: "customer" };
+
+  it("lets the customer edit their own card in a status the edit switch names", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 7, customerId: 2 }));
+    rulesEngine.customerEditStatuses.mockResolvedValue([7]);
+
+    await service.update(5, { title: "New title", description: "New detail" }, customer);
+
+    expect(issues.update).toHaveBeenCalledWith(5, {
+      title: "New title",
+      description: "New detail",
+    });
+  });
+
+  it("403s when the card sits outside the edit switch's statuses", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 9, customerId: 2 }));
+    rulesEngine.customerEditStatuses.mockResolvedValue([7]);
+
+    await expect(service.update(5, { title: "x" }, customer)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(issues.update).not.toHaveBeenCalled();
+  });
+
+  it("403s when the customer tries to edit someone else's card", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 7, customerId: 99 }));
+    rulesEngine.customerEditStatuses.mockResolvedValue([7]);
+
+    await expect(service.update(5, { description: "x" }, customer)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(issues.update).not.toHaveBeenCalled();
+  });
+
+  it("403s when staff try to rewrite a customer's title/description", async () => {
+    const { service, issues, users } = makeService();
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 7, customerId: 2 }));
+    users.findOne.mockResolvedValue({ id: 2, role: { name: "customer" } });
+
+    await expect(service.update(5, { title: "x" }, ACTOR)).rejects.toBeInstanceOf(
+      ForbiddenException,
     );
     expect(issues.update).not.toHaveBeenCalled();
   });

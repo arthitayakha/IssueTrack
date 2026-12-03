@@ -692,13 +692,15 @@ export async function fetchStatuses(
  * turn into a red border, and the active hide rules the folder filters its
  * cards with client-side (the board asks the API instead via
  * `hideStaleDone=1`). `customerDeleteStatusIds` is the resolved set (rule or
- * entry-column fallback) where a customer's permanent delete is allowed.
+ * entry-column fallback) where a customer's permanent delete is allowed;
+ * `customerEditStatusIds` is the separate set for editing title/description.
  * Every field fails open.
  */
 export async function fetchMovePolicy(): Promise<{
   stepOnly: boolean;
   requireTaskTypeStatusIds: number[];
   customerDeleteStatusIds: number[];
+  customerEditStatusIds: number[];
   unlockAvailable: boolean;
   staleRules: StaleRule[];
   hideStaleRules: StaleRule[];
@@ -707,6 +709,7 @@ export async function fetchMovePolicy(): Promise<{
     stepOnly: boolean;
     requireTaskTypeStatusIds: number[];
     customerDeleteStatusIds: number[];
+    customerEditStatusIds: number[];
     unlockAvailable: boolean;
     staleRules: StaleRule[];
     hideStaleRules: StaleRule[];

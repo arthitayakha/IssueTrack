@@ -821,6 +821,56 @@ describe("RulesEngineService.customerDeleteStatuses — the permanent-delete swi
   });
 });
 
+describe("RulesEngineService.customerEditStatuses — the separate customer-edit switch", () => {
+  it("reads the edit status from its own active rule, independent of the delete switch", async () => {
+    const { engine, rules } = makeEngine();
+    rules.find.mockImplementation(
+      (opts: { where?: { actionKey?: string; triggerKey?: string } }) =>
+        Promise.resolve(
+          (opts.where?.actionKey === "issue.customer_edit_status"
+            ? [
+                rule({
+                  actionKey: "issue.customer_edit_status",
+                  conditions: [{ field: "to_status", operator: "=", value: "7" }],
+                }),
+              ]
+            : []
+          ).filter(
+            (r) =>
+              opts.where?.triggerKey == null || r.triggerKey === opts.where.triggerKey,
+          ),
+        ),
+    );
+
+    expect(await engine.customerEditStatuses()).toEqual([7]);
+    expect(rules.find).toHaveBeenCalledWith({
+      where: { actionKey: "issue.customer_edit_status", isActive: true },
+    });
+  });
+
+  it("falls back to the landing rule when the edit switch is paused", async () => {
+    const { engine, rules, statuses } = makeEngine();
+    rules.find.mockImplementation(
+      (opts: { where?: { actionKey?: string; triggerKey?: string } }) => {
+        if (opts.where?.actionKey === "issue.customer_edit_status") return Promise.resolve([]);
+        if (opts.where?.actionKey === "issue.move_status") {
+          return Promise.resolve([
+            rule({
+              actionKey: "issue.move_status",
+              triggerKey: "issue.created",
+              actionConfig: { targetStatus: 1 },
+            }),
+          ]);
+        }
+        return Promise.resolve([]);
+      },
+    );
+    statuses.findOne.mockResolvedValue({ id: 1 });
+
+    expect(await engine.customerEditStatuses()).toEqual([1]);
+  });
+});
+
 describe("RulesEngineService.statusGates — the taskType set (field lock)", () => {
   it("collects the step ① status, unfiltered by the asked statuses", async () => {
     const { engine, rules } = makeEngine();

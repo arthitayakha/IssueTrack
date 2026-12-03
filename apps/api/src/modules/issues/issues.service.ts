@@ -1078,6 +1078,35 @@ private async buildFindAllQuery(
     const changes: string[] = [];
     const updates: Partial<Issue> = {};
 
+    // "แก้หัวข้อ/คำอธิบาย" เป็นสิทธิ์ของลูกค้าเจ้าของงานเท่านั้น — และเฉพาะ
+    // สถานะที่กฎ `issue.customer_edit_status` อนุญาต (หรือคอลัมน์แรกถ้าไม่มี
+    // กฎ) · พนักงานที่เปิดงานของลูกค้าแก้ 2 ฟิลด์นี้ไม่ได้ (ยังแก้其余 field ได้)
+    if (
+      (data.title !== undefined && data.title !== issue.title) ||
+      (data.description !== undefined && data.description !== issue.description)
+    ) {
+      const isCustomer = actor?.actorRole === "customer";
+      if (isCustomer) {
+        if (issue.customerId !== actor?.actorId) {
+          throw new ForbiddenException("Customer can only edit their own issues");
+        }
+        const editable = await this.customerEditableStatusIds();
+        if (issue.statusId == null || !editable.includes(issue.statusId)) {
+          throw new ForbiddenException("Customer can only edit issues in an allowed status");
+        }
+      } else if (issue.customerId != null) {
+        // staff are never allowed to rewrite a customer's own title/description
+        // (analysis / resolution / status / assign stay editable as before).
+        // Look the reporter up so a staff-reported card is unaffected.
+        const reporter = await this.users.findOne({
+          where: { id: issue.customerId },
+          relations: ["role"],
+        });
+        if (reporter?.role?.name === "customer") {
+          throw new ForbiddenException("A customer's title and description are customer-editable only");
+        }
+      }
+    }
     if (data.title !== undefined && data.title !== issue.title) {
       updates.title = data.title;
       changes.push("title");
@@ -1417,6 +1446,10 @@ private async buildFindAllQuery(
       // active delete-switch rule, or the entry column when none is active) —
       // the board hides "ลบ" everywhere else; the server's 403 is the backstop
       customerDeleteStatusIds: await this.customerDeletableStatusIds(),
+      // statuses where a customer may edit the title / description of their
+      // own card (the active edit-switch rule, or the entry column when none
+      // is active) — the board hides those two pencils everywhere else
+      customerEditStatusIds: await this.customerEditableStatusIds(),
       // active stale rules ({statusId, days}) — the board/folder draw the red
       // border from these + each card's statusChangedAt; [] = fail open
       staleRules: await this.rulesEngine.staleRules(),
@@ -1631,6 +1664,19 @@ private async buildFindAllQuery(
    */
   private async customerDeletableStatusIds(): Promise<number[]> {
     const configured = await this.rulesEngine.customerDeleteStatuses().catch(() => []);
+    if (configured.length > 0) return configured;
+    const first = await this.firstColumnStatusId();
+    return first != null ? [first] : [];
+  }
+
+  /**
+   * Where a customer may edit, resolved once per request: the statuses named
+   * by active `issue.customer_edit_status` rules, or the entry column when
+   * none is active or the lookup breaks. Shared with `movePolicy()` so the
+   * board's two pencils and this guard agree, independent of the delete gate.
+   */
+  private async customerEditableStatusIds(): Promise<number[]> {
+    const configured = await this.rulesEngine.customerEditStatuses().catch(() => []);
     if (configured.length > 0) return configured;
     const first = await this.firstColumnStatusId();
     return first != null ? [first] : [];

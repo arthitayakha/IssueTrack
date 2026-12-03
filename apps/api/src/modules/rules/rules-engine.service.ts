@@ -619,10 +619,29 @@ export class RulesEngineService {
    * entry column — fail-safe, never "anywhere".
    */
   async customerDeleteStatuses(): Promise<number[]> {
+    return this.customerScopeStatuses("issue.customer_delete_status", "customer-delete");
+  }
+
+  /**
+   * Statuses where a customer may edit the title / description of their own
+   * card. The separate `issue.customer_edit_status` switch — pausing it never
+   * changes where a customer may delete. Same shape as the delete switch: the
+   * status comes from step ①'s condition, and the entry column is the fallback
+   * (fail-safe, never "anywhere").
+   */
+  async customerEditStatuses(): Promise<number[]> {
+    return this.customerScopeStatuses("issue.customer_edit_status", "customer-edit");
+  }
+
+  /** The single parser behind both customer status switches. */
+  private async customerScopeStatuses(
+    actionKey: "issue.customer_delete_status" | "issue.customer_edit_status",
+    label: string,
+  ): Promise<number[]> {
     let configured: number[] = [];
     try {
       const rules = await this.rules.find({
-        where: { actionKey: "issue.customer_delete_status", isActive: true },
+        where: { actionKey, isActive: true },
       });
       configured = rules
         .flatMap((rule) => rule.conditions ?? [])
@@ -632,7 +651,7 @@ export class RulesEngineService {
       if (configured.length > 0) return [...new Set(configured)];
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.error(`customer-delete status lookup failed: ${message}`);
+      this.logger.error(`${label} status lookup failed: ${message}`);
     }
 
     // Fallback source: the rule that decides where a newly reported card lands.
@@ -651,7 +670,7 @@ export class RulesEngineService {
       return valid;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.logger.error(`customer-delete landing-status lookup failed: ${message}`);
+      this.logger.error(`${label} landing-status lookup failed: ${message}`);
       return [];
     }
   }
@@ -811,6 +830,10 @@ export class RulesEngineService {
         // list (customerDeleteStatuses()) before deleting, so nothing runs
         // when an event happens to fire on such a rule
         return { applied: false, reason: "checked before the delete, not on an event" };
+      case "issue.customer_edit_status":
+        // same deal for the edit switch — `IssuesService.update()` consults
+        // customerEditStatuses() before writing, nothing runs on an event
+        return { applied: false, reason: "checked before the edit, not on an event" };
       case "issue.notify_stale":
         // policy, not an event: the daily 09:00 sweep (stale-cards.service)
         // notifies once per sitting and the board/folder draw the red border

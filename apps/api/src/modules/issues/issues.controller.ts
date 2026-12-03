@@ -213,7 +213,9 @@ export class IssuesController {
   }
 
   @Put("issues/:id")
-  @Permissions("issue.all.update")
+  // ANY-of: staff keep `issue.all.update`; a customer may edit their OWN card
+  // (`issue.own.update`) — ownership + status are re-checked in IssuesService
+  @Permissions("issue.all.update", "issue.own.update")
   update(
     @Param("id", ParseIntPipe) id: number,
     @Body() body: UpdateIssueDto,

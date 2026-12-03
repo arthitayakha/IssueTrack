@@ -2014,6 +2014,7 @@ function IssueDetailDialog({
   onRestore,
   initialTab = "comments",
   hideStatusPicker = false,
+  customerEditStatusIds = [],
 }: {
   issue: BoardIssue | null;
   open: boolean;
@@ -2029,8 +2030,10 @@ function IssueDetailDialog({
   initialTab?: "comments" | "history";
   /** The Kanban board moves cards by dragging — hide its status dropdown there. */
   hideStatusPicker?: boolean;
+  /** Statuses where the customer may edit title/description (edit-switch rule). */
+  customerEditStatusIds?: number[];
 }) {
-  const { can } = usePermissions();
+  const { can, roleName } = usePermissions();
   const { notify } = useNotification();
   // A card frozen by an active lock rule can still be opened, but it is
   // view-only — deriving here (instead of passing a prop at each call site)
@@ -2101,6 +2104,13 @@ function IssueDetailDialog({
   const currentUser = useAuthStore((s) => s.user) ?? null;
   const currentUserId = currentUser?.id ?? null;
   const t = useTranslations("Boards");
+  // "แก้หัวข้อ/คำอธิบาย" = เฉพาะลูกค้าเจ้าของงาน และเฉพาะสถานะที่กฎ
+  // `issue.customer_edit_status` อนุญาต · staff ไม่เห็นปากกา 2 ตัวนี้บนงานลูกค้า
+  const canCustomerEditFields =
+    !readOnly &&
+    roleName === "customer" &&
+    issue?.customerId === currentUserId &&
+    customerEditStatusIds.includes(issue?.statusId ?? -1);
 
   const formatAction = (log: ActivityLog): string => {
     try {
@@ -2667,10 +2677,10 @@ function IssueDetailDialog({
         ) : (
           <Box
             onClick={() => {
-              if (readOnly) return;
+              if (!canCustomerEditFields) return;
               setIsEditingTitle(true);
             }}
-            sx={{ display: "flex", alignItems: "center", gap: 1, flex: 1, minWidth: 0, cursor: readOnly ? "default" : "pointer" }}
+            sx={{ display: "flex", alignItems: "center", gap: 1, flex: 1, minWidth: 0, cursor: canCustomerEditFields ? "pointer" : "default" }}
           >
             <Typography
               variant="h5"
@@ -2680,12 +2690,12 @@ function IssueDetailDialog({
                 flex: 1,
                 minWidth: 0,
                 overflowWrap: "anywhere",
-                "&:hover": readOnly ? {} : { color: "primary.main" },
+                "&:hover": canCustomerEditFields ? { color: "primary.main" } : {},
               }}
             >
               {titleDraft}
             </Typography>
-            {!readOnly && <EditIcon sx={{ fontSize: 16, color: "text.secondary" }} />}
+            {canCustomerEditFields && <EditIcon sx={{ fontSize: 16, color: "text.secondary" }} />}
           </Box>
         )}
         <Typography variant="subtitle2" fontWeight={700} color="common.black">
@@ -3149,7 +3159,7 @@ function IssueDetailDialog({
           <Box>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.5 }}>
               <Typography variant="caption" color="text.secondary">{t("detail.description")}</Typography>
-              {!readOnly && (
+              {canCustomerEditFields && (
                 <IconButton size="small" onClick={() => setIsEditingDesc((v) => !v)} sx={{ p: 0.25 }}>
                   {isEditingDesc ? <CloseIcon sx={{ fontSize: 14 }} /> : <EditIcon sx={{ fontSize: 14 }} />}
                 </IconButton>
@@ -3174,7 +3184,7 @@ function IssueDetailDialog({
             ) : (
               <Box
                 onClick={() => {
-                  if (readOnly) return;
+                  if (!canCustomerEditFields) return;
                   setIsEditingDesc(true);
                 }}
                 sx={{
@@ -3183,11 +3193,11 @@ function IssueDetailDialog({
                   borderColor: "divider",
                   borderRadius: 2,
                   minHeight: 72,
-                  cursor: readOnly ? "default" : "pointer",
-                  "&:hover": readOnly ? {} : {
+                  cursor: canCustomerEditFields ? "pointer" : "default",
+                  "&:hover": canCustomerEditFields ? {
                     borderColor: "primary.main",
                     bgcolor: "action.hover",
-                  },
+                  } : {},
                 }}
               >
                 <Typography
@@ -4404,6 +4414,7 @@ function KanbanView({
   stepOnlyMoves,
   taskTypeGateIds,
   customerDeleteStatusIds,
+  customerEditStatusIds,
   staleRules,
   cardOrder,
   drillFilters,
@@ -4445,6 +4456,7 @@ function KanbanView({
   taskTypeGateIds: number[];
   /** Statuses where a customer may permanently delete (rule or entry-column fallback). */
   customerDeleteStatusIds: number[];
+  customerEditStatusIds: number[];
   /** Active stale rules ({statusId, days}) — the red card border. */
   staleRules: StaleRule[];
   /**
@@ -5213,6 +5225,7 @@ function KanbanView({
         setLabels={setLabels}
         onRefresh={onRefresh}
         hideStatusPicker
+        customerEditStatusIds={customerEditStatusIds}
       />
       <IssueDialog
         issue={editIssue}
@@ -5254,6 +5267,7 @@ function TableView({
   canViewHistory,
   isCustomer,
   customerDeleteStatusIds,
+  customerEditStatusIds,
   canSeeReporter,
   timers,
   canSeeTrackedTime,
@@ -5279,6 +5293,7 @@ function TableView({
   isCustomer: boolean;
   /** Statuses where a customer may permanently delete (rule or entry-column fallback). */
   customerDeleteStatusIds: number[];
+  customerEditStatusIds: number[];
   canSeeReporter: boolean;
   timers: BoardTimers;
   canSeeTrackedTime: boolean;
@@ -5660,6 +5675,7 @@ function TableView({
         labels={labels}
         setLabels={setLabels}
         onRefresh={onRefresh}
+        customerEditStatusIds={customerEditStatusIds}
       />
       <IssueDialog
         issue={editIssue}
@@ -5729,6 +5745,7 @@ function FolderView({
   queryKey,
   refreshVersion,
   toolbar,
+  customerEditStatusIds,
 }: {
   statuses: IssueStatus[];
   labels: Label[];
@@ -5756,6 +5773,8 @@ function FolderView({
   /** Bumped by mutations → refetch counts and the current card page. */
   refreshVersion: number;
   toolbar?: ReactNode;
+  /** Statuses where a customer may edit title/description (edit-switch rule). */
+  customerEditStatusIds: number[];
 }) {
   const t = useTranslations("Boards");
   const theme = useTheme();
@@ -6669,6 +6688,7 @@ function BoardsPageInner() {
   // statuses where a customer may permanently delete (the delete-switch rule,
   // or the entry column when no rule is active) — the board hides "ลบ" elsewhere
   const [customerDeleteStatusIds, setCustomerDeleteStatusIds] = useState<number[]>([]);
+  const [customerEditStatusIds, setCustomerEditStatusIds] = useState<number[]>([]);
   // any active `issue.unlock` rule — a locked card only offers its unlock
   // button while the rules allow a release (false while the lookup fails)
   const [unlockAvailable, setUnlockAvailable] = useState(false);
@@ -6965,6 +6985,7 @@ function BoardsPageInner() {
           stepOnly: false,
           requireTaskTypeStatusIds: [] as number[],
           customerDeleteStatusIds: [] as number[],
+          customerEditStatusIds: [] as number[],
           unlockAvailable: false,
           staleRules: [],
           hideStaleRules: [],
@@ -6983,6 +7004,7 @@ function BoardsPageInner() {
         setStepOnlyMoves(policy.value.stepOnly);
         setTaskTypeGateIds(policy.value.requireTaskTypeStatusIds ?? []);
         setCustomerDeleteStatusIds(policy.value.customerDeleteStatusIds ?? []);
+        setCustomerEditStatusIds(policy.value.customerEditStatusIds ?? []);
         setUnlockAvailable(Boolean(policy.value.unlockAvailable));
         setStaleRules(policy.value.staleRules ?? []);
         setHideStaleRules(policy.value.hideStaleRules ?? []);
@@ -7514,6 +7536,7 @@ function BoardsPageInner() {
                 queryKey={queryKey}
                 refreshVersion={dataVersion}
                 toolbar={toolbar}
+                customerEditStatusIds={customerEditStatusIds}
               />
             ) : isBoardView ? (
               <KanbanView
@@ -7542,6 +7565,7 @@ function BoardsPageInner() {
                 stepOnlyMoves={stepOnlyMoves}
                 taskTypeGateIds={taskTypeGateIds}
                 customerDeleteStatusIds={customerDeleteStatusIds}
+                customerEditStatusIds={customerEditStatusIds}
                 staleRules={staleRules}
                 cardOrder={cardOrder}
                 drillFilters={drillFilters}
@@ -7565,6 +7589,7 @@ function BoardsPageInner() {
                 canViewHistory={canViewHistory}
                 isCustomer={isCustomer}
                 customerDeleteStatusIds={customerDeleteStatusIds}
+                customerEditStatusIds={customerEditStatusIds}
                 canSeeReporter={canSeeReporter}
                 timers={timers}
                 canSeeTrackedTime={canSeeTime}
