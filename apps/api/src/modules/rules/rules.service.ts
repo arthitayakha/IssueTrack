@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Between, Brackets, FindOptionsWhere, LessThanOrEqual, Like, MoreThanOrEqual, Repository } from "typeorm";
+import { Between, Brackets, FindOptionsWhere, In, LessThanOrEqual, Like, MoreThanOrEqual, Not, Repository } from "typeorm";
 import type {
   RuleActivityDto,
   RuleCondition as RuleConditionDto,
@@ -9,6 +9,7 @@ import type {
 } from "@kanban/shared";
 import {
   isActionCompatible,
+  getActionByKey,
   ruleSignature,
   UNIQUE_ACTIVE_ACTIONS,
   type RuleSignatureInput,
@@ -26,6 +27,16 @@ import { IssuePriority } from "../issue-priorities/entities/issue-priority.entit
 import { Category } from "../categories/entities/category.entity";
 import { Label } from "../labels/entities/label.entity";
 import { User } from "../auth/entities/user.entity";
+
+/**
+ * Silent switches: seeded/read by the engine but never listed in the
+ * automation tab or offered by the wizard. Kept out of `findAll`/`findPage`
+ * so the tab's counts, rows and search agree with what an admin can act on.
+ */
+const HIDDEN_RULE_ACTION_KEYS = [
+  "issue.customer_edit_status",
+  "issue.customer_delete_status",
+] as const;
 
 /** Shape of the body the wizard sends (create and update share it). */
 export interface RuleInput {
@@ -132,7 +143,10 @@ export class RulesService {
 
   async findAll(): Promise<RuleDto[]> {
     const [rules, resolver] = await Promise.all([
-      this.rules.find({ order: { createdAt: "DESC" } }),
+      this.rules.find({
+        where: { actionKey: Not(In([...HIDDEN_RULE_ACTION_KEYS])) },
+        order: { createdAt: "DESC" },
+      }),
       this.loadNameResolver(),
     ]);
     // regenerate titles from current reference names: renaming a status in
@@ -156,6 +170,7 @@ export class RulesService {
     const active = query.isActive === "true" ? true : query.isActive === "false" ? false : undefined;
 
     const applyFilters = (qb: ReturnType<Repository<Rule>["createQueryBuilder"]>, includeActive: boolean) => {
+      qb.andWhere("rule.action_key NOT IN (:...hiddenKeys)", { hiddenKeys: HIDDEN_RULE_ACTION_KEYS });
       if (includeActive && active !== undefined) qb.andWhere("rule.is_active = :active", { active });
       if (category) qb.andWhere("rule.category = :category", { category });
       if (actionKey) qb.andWhere("rule.action_key = :actionKey", { actionKey });
@@ -289,6 +304,10 @@ export class RulesService {
     templateKey: string | null | undefined,
     actionKey: string,
   ): void {
+    const action = getActionByKey(actionKey);
+    if (!action || action.status !== "supported") {
+      throw new BadRequestException("This action is not available");
+    }
     if (!isActionCompatible(triggerKey, actionKey, templateKey)) {
       throw new BadRequestException("This action is not available for the selected event");
     }

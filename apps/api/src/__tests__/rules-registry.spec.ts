@@ -8,6 +8,7 @@ import {
   RULE_ACTION_RECOMMENDATIONS,
   RULE_TRIGGERS,
   RULE_TRIGGER_CATEGORIES,
+  getActionByKey,
   getMessageTokens,
   getPickerActions,
   getRecommendedActions,
@@ -209,8 +210,6 @@ describe("getPickerActions — wizard step ② list", () => {
       ["issue.moved", "moved_to", [
         "issue.lock",
         "issue.require_task_type",
-        "issue.customer_delete_status",
-        "issue.customer_edit_status",
         "issue.open_analysis",
         "issue.open_resolution",
         "issue.add_label",
@@ -223,8 +222,6 @@ describe("getPickerActions — wizard step ② list", () => {
       ]],
       ["issue.moved", "moved_from", [
         "issue.require_task_type",
-        "issue.customer_delete_status",
-        "issue.customer_edit_status",
         "issue.open_analysis",
         "issue.open_resolution",
         "issue.add_label",
@@ -275,6 +272,21 @@ describe("getPickerActions — wizard step ② list", () => {
     expect(all).toContain("issue.lock");
   });
 
+  it("keeps both customer status switches in the registry (engine reads them) but hides them from every picker", () => {
+    // the DB rows are seeded + read by customerEditStatuses()/customerDeleteStatuses();
+    // admins never create/edit them through the wizard, same stance as issue.unlock
+    for (const key of ["issue.customer_edit_status", "issue.customer_delete_status"]) {
+      expect(getActionByKey(key)?.status).toBe("unsupported");
+    }
+    for (const trigger of RULE_TRIGGERS) {
+      for (const cat of RULE_ACTION_CATEGORIES) {
+        const offered = getPickerActions(trigger.key, cat.key, "moved_to").map((a) => a.key);
+        expect(offered).not.toContain("issue.customer_edit_status");
+        expect(offered).not.toContain("issue.customer_delete_status");
+      }
+    }
+  });
+
   it("offers both board-policy actions for board.policy — and only there", () => {
     const policyActions = RULE_ACTION_CATEGORIES.flatMap((cat) =>
       getPickerActions("board.policy", cat.key).map((a) => a.key),
@@ -315,18 +327,8 @@ describe("getPickerActions — wizard step ② list", () => {
     }
   });
 
-  it("never offers the unlock action — a locked column has no release", () => {
-    // The senior's ruling: once a card is locked in a status (e.g. เสร็จสิ้น)
-    // it cannot be dragged back to re-enter MA hours and drift the deduction.
-    // Pausing the lock rule is the only release. The action stays in the
-    // registry so the engine case + old rules + i18n keys remain valid.
-    expect(RULE_ACTIONS.find((a) => a.key === "issue.unlock")?.status).toBe("unsupported");
-    for (const trigger of RULE_TRIGGERS) {
-      const offered = RULE_ACTION_CATEGORIES.flatMap((cat) =>
-        getPickerActions(trigger.key, cat.key).map((a) => a.key),
-      );
-      expect(offered).not.toContain("issue.unlock");
-    }
+  it("does not register the removed unlock action", () => {
+    expect(RULE_ACTIONS.find((a) => a.key === "issue.unlock")).toBeUndefined();
   });
 
   it("keeps the whole supported list minus parked / incompatible entries", () => {

@@ -24,7 +24,6 @@ import CheckIcon from "@mui/icons-material/Check";
 import DeleteIcon from "@mui/icons-material/Delete";
 import EditIcon from "@mui/icons-material/Edit";
 import LockIcon from "@mui/icons-material/Lock";
-import LockOpenIcon from "@mui/icons-material/LockOpen";
 import { useTranslations } from "next-intl";
 import type { RuleDto } from "@kanban/shared";
 import { RULE_ACTIONS, RULE_TRIGGER_CATEGORIES, buildRuleSentence, getActionByKey } from "@kanban/shared";
@@ -378,8 +377,6 @@ export default function RuleList({ rules, onToggle, onDelete, onEdit, canUpdate 
     switch (actionKey) {
       case "issue.lock":
         return <LockIcon fontSize="small" sx={{ color }} />;
-      case "issue.unlock":
-        return <LockOpenIcon fontSize="small" sx={{ color }} />;
       default:
         return <BoltIcon fontSize="small" sx={{ color }} />;
     }

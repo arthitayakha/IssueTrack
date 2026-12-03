@@ -5,7 +5,6 @@ import { useTheme } from "@mui/material";
 import { Box, Chip, MenuItem, Tab, Tabs, TextField, Tooltip, Typography } from "@mui/material";
 import BoltIcon from "@mui/icons-material/Bolt";
 import LockIcon from "@mui/icons-material/Lock";
-import LockOpenIcon from "@mui/icons-material/LockOpen";
 import { useTranslations } from "next-intl";
 import {
   RULE_ACTION_CATEGORIES,
@@ -78,8 +77,6 @@ export default function ActionPicker({
     switch (key) {
       case "issue.lock":
         return <LockIcon fontSize="small" sx={{ color }} />;
-      case "issue.unlock":
-        return <LockOpenIcon fontSize="small" sx={{ color }} />;
       default:
         return <BoltIcon fontSize="small" sx={{ color }} />;
     }

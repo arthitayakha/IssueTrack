@@ -370,18 +370,6 @@ export const RULE_ACTIONS: RuleActionDef[] = [
     // API/migration/test change; i18n keys + param-labels case stay per the keep-keys rule.
   },
   {
-    key: "issue.unlock",
-    category: "card",
-    // Parked on the senior's ruling: a locked column is sealed — there is no
-    // release, so a programmer cannot drag a finished card back to re-enter
-    // MA hours and drift the deducted amount. Pausing the `issue.lock` rule
-    // in the ระบบอัตโนมัติ tab is the only way out. Kept in the registry (not
-    // deleted) so the engine case, old rules and i18n keys stay valid.
-    status: "unsupported",
-    label: { th: "ปลดล็อกการ์ด", en: "Unlock card" },
-    description: { th: "ปลดล็อกการ์ดที่ถูกล็อกอยู่", en: "Unlock a locked card" },
-  },
-  {
     key: "issue.move_status",
     category: "card",
     status: "supported",
@@ -413,9 +401,12 @@ export const RULE_ACTIONS: RuleActionDef[] = [
     // button and `IssuesService.remove()` can never disagree. Pause the rule
     // (or have none) and the entry column is used again — fail-safe. The
     // permission itself stays `issue.delete`; this only picks the status.
+    // A hidden switch, like `issue.customer_edit_status`: the status lives in
+    // the DB (rule 166 locally) and RulesEngineService reads it at delete time,
+    // but the wizard never offers it as a create/edit action.
     key: "issue.customer_delete_status",
     category: "card",
-    status: "supported",
+    status: "unsupported",
     label: { th: "กำหนดสถานะที่ลูกค้าลบงานได้", en: "Set status where customers may delete" },
     description: {
       th: "ลูกค้าลบงานตัวเองได้ถาวรเฉพาะงานที่อยู่ในสถานะที่เลือกไว้ในขั้นที่ ① (เมื่อการ์ดถูกลากไปยัง ...) — สถานะอื่นลบไม่ได้, pause กฎเมื่อไหร่กลับไปใช้คอลัมน์แรกตามเดิม",
@@ -430,9 +421,12 @@ export const RULE_ACTIONS: RuleActionDef[] = [
     // description of their own card is picked in STEP ① (the `to_status`
     // condition), so this switch can move independently of the delete one.
     // Pausing it falls back to the entry column — fail-safe, never "anywhere".
+    // A hidden switch: the status lives in the DB (seeded by migration) and
+    // RulesEngineService reads it at edit time, but the wizard never offers it
+    // as a create/edit action — same stance as `issue.unlock` (unsupported).
     key: "issue.customer_edit_status",
     category: "card",
-    status: "supported",
+    status: "unsupported",
     label: { th: "กำหนดสถานะที่ลูกค้าแก้หัวข้อ/คำอธิบายได้", en: "Set status where customers may edit title/description" },
     description: {
       th: "ลูกค้าแก้หัวข้อและคำอธิบายของงานตัวเองได้เฉพาะงานที่อยู่ในสถานะที่เลือกไว้ในขั้นที่ ① (เมื่อการ์ดถูกลากไปยัง ...) — สถานะอื่นแก้ไม่ได้, pause กฎเมื่อไหร่กลับไปใช้คอลัมน์แรกตามเดิม",
@@ -752,8 +746,6 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
   moved_to: new Set([
     "issue.lock",
     "issue.require_task_type",
-    "issue.customer_delete_status",
-    "issue.customer_edit_status",
     "issue.open_analysis",
     "issue.open_resolution",
     "issue.add_label",
@@ -766,8 +758,6 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
   ]),
   moved_from: new Set([
     "issue.require_task_type",
-    "issue.customer_delete_status",
-    "issue.customer_edit_status",
     "issue.open_analysis",
     "issue.open_resolution",
     "issue.add_label",
@@ -837,8 +827,6 @@ export const RULE_ACTION_RECOMMENDATIONS: Record<string, string[]> = {
   "issue.moved": [
     "issue.move_step_only",
     "issue.require_task_type",
-    "issue.customer_delete_status",
-    "issue.customer_edit_status",
     "work_session.start",
     "work_session.stop",
     "work_session.reset",
