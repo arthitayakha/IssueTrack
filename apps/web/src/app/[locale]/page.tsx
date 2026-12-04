@@ -23,7 +23,7 @@ import PriorityBars from "@/components/dashboard/priority-bars";
 import { useRouter } from "@/i18n/navigation";
 import { drillHref } from "@/lib/dashboard-nav";
 import { usePermissions } from "@/lib/permissions";
-import { fetchDashboardSummary } from "@/lib/dashboard-api";
+import { fetchDashboardCompanies, fetchDashboardSummary } from "@/lib/dashboard-api";
 import { fetchCompanies, type Company } from "@/lib/apps-api";
 import { isNetworkError } from "@/lib/api";
 import type {
@@ -79,19 +79,20 @@ export default function HomePage() {
   const { can, roleName } = usePermissions();
   const router = useRouter();
 
-  const scope: DashboardScope = can("dashboard.overview.view")
-    ? "all"
-    : roleName === "programmer"
+  const scope: DashboardScope = roleName === "programmer"
       ? "assigned"
-      : "reported";
+      : can("dashboard.overview.view")
+        ? "all"
+        : "reported";
 
   const [period, setPeriod] = useState<DashboardPeriod>("week");
   const [range, setRange] = useState<DashboardRange>({ from: "", to: "" });
   /** The status ring's cross-filter — null = the whole dashboard. */
   const [statusFilter, setStatusFilter] = useState<{ id: number; name: string } | null>(null);
-  /** The company picker — null = every company (server side: `companyIds=[]`). */
+  /** The company picker — null = every company in the caller's allowed scope. */
   const [companyId, setCompanyId] = useState<number | null>(null);
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [programmerCompanies, setProgrammerCompanies] = useState<Company[]>([]);
   /** Once the picker's source settled, a stale selection can be dropped. */
   const [companiesLoaded, setCompaniesLoaded] = useState(false);
   const [data, setData] = useState<DashboardSummary | null>(null);
@@ -113,17 +114,19 @@ export default function HomePage() {
   /**
    * The picker's options — display only; the server never trusts this list.
    * No options for a customer → the `companyOptions.length > 0` guard below
-   * hides the whole picker. Overview readers and programmers alike get every
-   * visible company.
+   * hides the whole picker. Programmers get only companies represented by
+   * their assigned work; overview readers get every visible company.
    */
   const companyOptions = useMemo(
-    () => (showCompanyPicker ? companies.filter((c) => c.isVisible) : []),
-    [companies, showCompanyPicker],
+    () => showCompanyPicker
+      ? (roleName === "programmer" ? programmerCompanies : companies.filter((c) => c.isVisible))
+      : [],
+    [companies, programmerCompanies, roleName, showCompanyPicker],
   );
 
   /** "ทุกบริษัท" first, then the options — one list drives the whole menu. */
   const companyItems: { key: string; id: number | null; name: string }[] = [
-    { key: "", id: null, name: t("company.all") },
+    { key: "", id: null, name: roleName === "programmer" ? t("company.allAssigned") : t("company.all") },
     ...companyOptions.map((c) => ({ key: String(c.id), id: c.id, name: c.name })),
   ];
 
@@ -140,10 +143,14 @@ export default function HomePage() {
       return;
     }
     let cancelled = false;
-    fetchCompanies()
-      .then((res) => {
-        if (!cancelled) setCompanies(res.data);
-      })
+    const request = roleName === "programmer"
+      ? fetchDashboardCompanies("assigned").then((rows) => {
+          if (!cancelled) setProgrammerCompanies(rows.map((row) => ({ ...row, isVisible: true })) as Company[]);
+        })
+      : fetchCompanies().then((res) => {
+          if (!cancelled) setCompanies(res.data);
+        });
+    request
       .catch(() => {
         // no options → the picker hides itself; nothing else to do
       })
@@ -153,7 +160,7 @@ export default function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [showCompanyPicker]);
+  }, [roleName, showCompanyPicker]);
 
   useEffect(() => {
     if (!companiesLoaded || companyId == null) return;

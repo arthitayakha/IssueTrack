@@ -110,6 +110,16 @@ export class DashboardController {
     );
   }
 
+  /** Companies represented by cards in the caller's dashboard scope. */
+  @Get("companies")
+  @Permissions("dashboard.own.view")
+  companies(
+    @Query("scope") scopeQuery: string | undefined,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.dashboard.availableCompanies(parseScope(scopeQuery), user);
+  }
+
   /**
    * GET /dashboard/trend-issues?bucket=yyyy-mm-dd&period=day|week|month|year
    *                     &series=pending|done   (which of the two bars)

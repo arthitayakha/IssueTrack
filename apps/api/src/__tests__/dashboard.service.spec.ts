@@ -157,6 +157,20 @@ describe("DashboardService.summary", () => {
     }
   });
 
+  it("forces programmers to assigned work even when they have overview permission", async () => {
+    const { service, permissions, builders } = makeService(allScopeQueue(), [12]);
+    const programmer: AuthUser = { ...ADMIN_USER, roleName: "programmer" };
+    permissions.getUserPermissions.mockResolvedValue([OWN, OVERVIEW]);
+
+    const result = await service.summary("all", "week", programmer);
+
+    expect(result.scope).toBe("assigned");
+    expect(permissions.getUserPermissions).not.toHaveBeenCalled();
+    for (const b of builders) {
+      expect(b.conditions.join(" ")).toContain("issue.programmer_id = :uid");
+    }
+  });
+
   it("falls back to own (assigned OR reported) when overview is missing — no 403", async () => {
     const { service, permissions, builders } = makeService(
       [statusesRaw(), [], [], [], []],

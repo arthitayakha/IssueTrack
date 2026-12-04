@@ -252,9 +252,15 @@ export class AppsService {
     // เอาเฉพาะแอปที่ผูกกับบริษัทผู้เรียก แล้ว fail-open ทุกทางที่รายการจะ
     // ว่างลง — ไม่มีบริษัท / ไม่มีแถวผูก / สตาฟฟ์ (`callerLinks` ว่างเพราะ
     // `mode: "all"`) / แอปที่ผูกถูกปิดหมด (`linked` ว่าง) → คืน `apps` เต็ม
-    const callerAppIds = new Set(callerLinks.map((link) => link.appId));
-    const linked = apps.filter((a) => callerAppIds.has(a.id));
-    const pickerApps = scope.mine && linked.length > 0 ? linked : apps;
+    // The issue form must fail closed: only an active app/company contract is
+    // a valid picker option. A cancelled pair disappears, while a renewed
+    // pair is included again because its new active period is not cancelled.
+    const activeCallerLinks = callerLinks.filter((link) => link.cancelledAt == null);
+    const callerAppIds = new Set(activeCallerLinks.map((link) => link.appId));
+    const pickerApps =
+      scope.mine && contract.mode !== "all"
+        ? apps.filter((app) => callerAppIds.has(app.id))
+        : apps;
 
     // The tab is the most reliable clock we have: refresh each pair's stored
     // status (and ring the bell on a transition) while the list is being built.

@@ -469,12 +469,14 @@ private async buildFindAllQuery(
           .select("issue.id", "id")
           .addSelect("issue.app_id", "appId")
           .addSelect("issue.status_id", "statusId")
+          .addSelect("issue.task_type", "taskType")
           .addSelect("customer.company_id", "companyId")
           .leftJoin("issue.customer", "customer")
           .getRawMany<{
             id: number;
             appId: number | null;
             statusId: number | null;
+            taskType: TaskType | null;
             companyId: number | null;
           }>();
         const pairs = candidates.map((row) => ({
@@ -508,6 +510,7 @@ private async buildFindAllQuery(
             const depletedHit =
               filters.maDepleted &&
               row.statusId !== DONE_STATUS_ID &&
+              row.taskType !== "bug" &&
               !expired &&
               depletedLabel != null &&
               depleted.has(key);
@@ -697,6 +700,7 @@ private async buildFindAllQuery(
           // A finished card carries NO MA chips (the labels were deleted from
           // the DB on the move into เสร็จสิ้น).
           i.statusId !== DONE_STATUS_ID &&
+          i.taskType !== "bug" &&
           !maExpiredFlags[idx] &&
           maDepletedPairs.has(`${i.appId}:${i.customer?.companyId}`)
             ? maDepletedLabel
@@ -888,7 +892,10 @@ private async buildFindAllQuery(
       undefined,
       // วันหมดอายุชนะ — same precedence as the list response and the DB sync.
       // A finished card has no MA labels at all.
-      issue.statusId !== DONE_STATUS_ID && !maExpired && maDepletedPairs.has(key)
+      issue.statusId !== DONE_STATUS_ID &&
+      issue.taskType !== "bug" &&
+      !maExpired &&
+      maDepletedPairs.has(key)
         ? maDepletedLabel
         : null,
     );
@@ -1212,10 +1219,11 @@ private async buildFindAllQuery(
     }
     if (changes.includes("taskType")) {
       // "ชั่วโมง MA หมด" ป้ายขึ้น/ลงตามประเภทงาน: เป็นบั๊ก = หาย,
-      // ล้างค่า (NULL) = ขึ้นกลับ (ถ้าคู่ยังหมดอยู่) — fire-and-forget
-      void this.rulesEngine.syncMaDepletedLabel(id).catch((error) => {
-        this.logger.warn(`ma-depleted label sync after task type change failed: ${String(error)}`);
-      });
+      // ล้างค่า (NULL) = ขึ้นกลับ (ถ้าคู่ยังหมดอยู่)
+      // Wait for label cleanup before returning the refreshed issue. The board
+      // reloads immediately after this response and must not win a race with
+      // the database relation update.
+      await this.rulesEngine.syncMaDepletedLabel(id);
     }
     const fresh = await this.issues.findOne({
       where: { id: issue.id },

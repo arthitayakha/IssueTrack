@@ -46,6 +46,13 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
 }
 
 /**
+ * A 401 on `/auth/login` means "these credentials are wrong", not "your
+ * session expired" — the login page must keep the form (and its error) on
+ * screen instead of letting the global handler log out + hard-redirect.
+ */
+const NO_UNAUTHORIZED_REDIRECT_PATH = "/auth/login";
+
+/**
  * Delays before each **silent** retry of a request that never reached the API.
  *
  * The dev API runs under `node --watch`, so every server-side edit closes port
@@ -65,6 +72,7 @@ async function fetchOnce<T>(
   path: string,
   options: RequestInit,
   token?: string | null,
+  skipUnauthorizedRedirect = false,
 ): Promise<T> {
   // FormData must let the browser set `multipart/form-data; boundary=…` itself
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
@@ -78,7 +86,7 @@ async function fetchOnce<T>(
   });
 
   if (!res.ok) {
-    if (res.status === 401) {
+    if (res.status === 401 && !skipUnauthorizedRedirect) {
       unauthorizedHandler?.();
     }
     const body = (await res.json().catch(() => ({}))) as {
@@ -98,6 +106,7 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
   token?: string | null,
+  skipUnauthorizedRedirect = path === NO_UNAUTHORIZED_REDIRECT_PATH,
 ): Promise<T> {
   const method = (options.method ?? "GET").toUpperCase();
   // GET/HEAD/PUT/DELETE are idempotent — a second attempt cannot double-apply
@@ -113,7 +122,7 @@ export async function apiFetch<T>(
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
-      return await fetchOnce<T>(path, options, token);
+      return await fetchOnce<T>(path, options, token, skipUnauthorizedRedirect);
     } catch (e) {
       lastError = e;
       // only "never reached the server" is retried — an `ApiError` means the

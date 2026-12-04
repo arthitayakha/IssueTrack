@@ -959,6 +959,9 @@ export default function UsersPage() {
   // "ลูกค้า" ตัวเดียวที่ฟอร์มผู้ใช้โชว์ dropdown บริษัท — เทียบด้วยชื่อบทบาท
   // (ไม่ใช่เลข id) แบบเดียวกับที่หน้าบอร์ดเช็ก `roleName === "programmer"`
   const isCustomerRole = rolesAll?.find((r) => r.id === form.roleId)?.name === "customer";
+  const availablePositions = (positionsAll ?? []).filter(
+    (position) => position.isActive && position.roleId === form.roleId,
+  );
 
   /** จำนวน tick รวมทุก section — badge บนปุ่ม trigger + chip ที่หัว panel */
   const filterCount =
@@ -1406,7 +1409,7 @@ export default function UsersPage() {
                   )}
                 </FormControl>
               )}
-              {form.roleId !== null && (
+              {form.roleId !== null && availablePositions.length > 0 && (
                 <FormControl fullWidth>
                   <InputLabel>{t("columnPosition")}</InputLabel>
                   <Select
@@ -1414,7 +1417,7 @@ export default function UsersPage() {
                     label={t("columnPosition")}
                     onChange={(e) => setForm({ ...form, positionId: e.target.value ? Number(e.target.value) : null })}
                   >
-                    {(positionsAll ?? []).map((position) => (
+                    {availablePositions.map((position) => (
                       <MenuItem key={position.id} value={position.id}>
                         {position.name}
                       </MenuItem>

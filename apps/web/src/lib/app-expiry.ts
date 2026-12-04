@@ -127,6 +127,15 @@ export function expiryColor(
   }
 }
 
+/** A date-aware color for table displays where today is already expired. */
+export function expiryColorForDays(
+  status: ExpiryStatus,
+  daysLeft: number | null,
+): "default" | "info" | "success" | "warning" | "error" {
+  if (daysLeft !== null && daysLeft <= 0) return "error";
+  return expiryColor(status);
+}
+
 /**
  * โครงของแถวแอปที่ `isMaExpired()` ต้องอ่าน — **เฉพาะธง**ที่เซิร์ฟเวอร์คำนวณ
  * ให้ (ไม่อ่าน `companies` อีกแล้ว: `viewer-scope.ts` สั่งไม่ให้คืนแถวสัญญา

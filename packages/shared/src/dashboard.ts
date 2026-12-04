@@ -27,6 +27,12 @@ export interface DashboardCountRow {
   count: number;
 }
 
+/** A company available in the current dashboard scope. */
+export interface DashboardCompanyOption {
+  id: number;
+  name: string;
+}
+
 /**
  * Which of the trend chart's two series a drill-down list belongs to. Both
  * bars cohort cards by their CREATION bucket, then split by CURRENT status:

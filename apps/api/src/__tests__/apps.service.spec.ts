@@ -1141,7 +1141,7 @@ describe("AppsService.findAll — ?mine=1 (กรองแอปตามบร�
       contract: reportScope(null),
     });
 
-    expect(res.data.map((a) => a.name)).toEqual(["POS", "CRM"]);
+    expect(res.data).toEqual([]);
   });
 
   it("fail-open: a company with no linked rows keeps the full list (ยังไม่ผูกแอป = ไม่กรอง)", async () => {
@@ -1153,7 +1153,7 @@ describe("AppsService.findAll — ?mine=1 (กรองแอปตามบร�
       contract: reportScope(1),
     });
 
-    expect(res.data.map((a) => a.name)).toEqual(["POS", "CRM"]);
+    expect(res.data).toEqual([]);
   });
 
   it("fail-open: staff (`all` scope) is never filtered even with ?mine=1 (สตาฟฟ์เห็นทุกแอป)", async () => {
@@ -1185,7 +1185,7 @@ describe("AppsService.findAll — ?mine=1 (กรองแอปตามบร�
       contract: reportScope(1),
     });
 
-    expect(res.data.map((a) => a.name)).toEqual(["POS"]);
+    expect(res.data).toEqual([]);
   });
 
   it("without the flag nothing changes even when a company is set (ไม่ส่ง `mine` = ไม่แตะ)", async () => {

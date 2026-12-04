@@ -31,6 +31,7 @@ import { buildCsv, downloadCsv } from "@/lib/reports-api";
 import { RANGE_LABEL_KEYS, RANGE_PRESET_KEYS, rangeDates } from "@/lib/date-presets";
 import { DateRangeIconButton, type DateRangePreset, type DateRangeValue } from "@/components/date-range-select";
 import { ExportButton } from "@/components/export-button";
+import { exportActivityLogPdf } from "@/lib/activity-log-pdf";
 import { timeAgo } from "@/lib/time-ago";
 import type { ActivityLogDto, ActivityLogType } from "@kanban/shared";
 import { ACTIVITY_GROUP_ORDER } from "@kanban/shared";
@@ -346,6 +347,39 @@ export default function LogsPage() {
     }
   }, [filters, locale, notify, t]);
 
+  const handleExportPdf = useCallback(async () => {
+    setExporting(true);
+    try {
+      const all = await fetchAllLogRows(filters);
+      const stamp = new Date().toISOString().slice(0, 10);
+      await exportActivityLogPdf({
+        rows: all,
+        locale,
+        title: t("title"),
+        generatedLine: `${t("generatedAt")}: ${new Date().toLocaleString(locale)}`,
+        filterLines: [
+          `${t("filters.type")}: ${typeFilter ? t(`type.${typeFilter}`) : t("filters.typeAll")}`,
+          `${t("filters.searchPlaceholder")}: ${search || "—"}`,
+          `${t("filters.range")}: ${range.from || range.to ? `${range.from || "—"} – ${range.to || "—"}` : t("filters.rangeAll")}`,
+        ],
+        totalLine: t("exportDone", { count: all.length }),
+        filename: `activity-logs-${stamp}.pdf`,
+        labels: {
+          time: t("columns.time"), actor: t("columns.actor"), role: t("columns.role"),
+          type: t("columns.type"), action: t("columns.action"), detail: t("columns.detail"),
+        },
+        typeLabel: (type) => t(`type.${type}`),
+        actionLabel: (action) => actionLabel(t, action),
+        detailLabel: (row) => describe(row, t),
+      });
+      notify(t("exportDone", { count: all.length }));
+    } catch (err) {
+      notify(errorMessage(err, t("exportFailed")), "error");
+    } finally {
+      setExporting(false);
+    }
+  }, [filters, locale, notify, range, search, t, typeFilter]);
+
   return (
     <RequirePermission permission="log.view">
       <DashboardLayout>
@@ -455,8 +489,11 @@ export default function LogsPage() {
           {can("log.export") && (
             // ปุ่ม export แชร์กับ /reports — มี CSV อันเดียวจึงเป็นปุ่มกดตรง ๆ ไม่มีลูกศร
             <ExportButton
-              label={t("exportCsv")}
-              actions={[{ key: "csv", label: t("exportCsv"), onClick: handleExportCsv }]}
+              label={t("export")}
+              actions={[
+                { key: "pdf", label: t("exportPdf"), onClick: handleExportPdf },
+                { key: "csv", label: t("exportCsv"), onClick: handleExportCsv },
+              ]}
               loading={exporting}
               loadingLabel={t("exporting")}
             />

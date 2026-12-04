@@ -43,7 +43,9 @@ export default function Sidebar({
     ...(can("issue.create")
       ? [{ label: t("reportIssue"), href: "/issues/new", icon: <PostAddIcon /> }]
       : []),
-    { label: t(boardsNavKey(roleName)), href: "/boards", icon: <ViewKanbanIcon /> },
+    ...(can("board.view")
+      ? [{ label: t(boardsNavKey(roleName)), href: "/boards", icon: <ViewKanbanIcon /> }]
+      : []),
     ...(can("user.view") || can("role.view") || can("position.view")
       ? [{ label: t("users"), href: "/users", icon: <PeopleIcon /> }]
       : []),

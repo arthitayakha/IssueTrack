@@ -61,7 +61,7 @@ import {
 import {
   daysLeftIso,
   expiryChipLabel,
-  expiryColor,
+  expiryColorForDays,
   formatDay,
   type ExpiryLabelKey,
   type ExpiryStatus,
@@ -722,6 +722,13 @@ export default function SystemsPage() {
     return round1(ma - used);
   }
 
+  function remainingHours(row: SystemRow): number | null {
+    if (usageStatus !== "ready" || row.link.maHours == null) return null;
+    const used = periodUsedOf(usedByRecord, row.link.recordId);
+    if (used === null) return null;
+    return round1(row.link.maHours - used);
+  }
+
   /**
    * "ใช้ไป" รายรอบที่ **ฟอร์มต่ออายุ/ฟอร์มซื้อชั่วโม์** ต้องใช้ — `used` ของ
    * **แถวนั้น** (แถวต้นทางของฟอร์ม) ไม่ใช่ยอดรวมคู่ · entry หาย (ดึงไม่ได้ /
@@ -865,6 +872,11 @@ export default function SystemsPage() {
                   กรองแล้ว (ไม่ใช่ทุกแถว) */}
               {pageRows.map((row) => {
                 const { app, link } = row;
+                const daysLeft = daysLeftIso(link.expiresAt ?? "");
+                const remaining = remainingHours(row);
+                const contractExpired =
+                  link.expiryStatus === "expired" || (daysLeft !== null && daysLeft <= 0);
+                const maDepleted = remaining !== null && remaining <= 0;
                 const empty = (text: string) => (
                   <Typography variant="caption" color="text.disabled">
                     {text}
@@ -903,9 +915,21 @@ export default function SystemsPage() {
                         label={
                           link.cancelledAt
                             ? t("contractCancelled")
-                            : expiryChipText(link.expiryStatus, link.expiresAt)
+                            : contractExpired
+                              ? expiryChipText(link.expiryStatus, link.expiresAt)
+                              : maDepleted
+                                ? t("maDepleted")
+                                : expiryChipText(link.expiryStatus, link.expiresAt)
                         }
-                        color={link.cancelledAt ? "default" : expiryColor(link.expiryStatus)}
+                        color={
+                          link.cancelledAt
+                            ? "default"
+                            : contractExpired
+                              ? "error"
+                              : maDepleted
+                                ? "warning"
+                                : expiryColorForDays(link.expiryStatus, daysLeft)
+                        }
                         size="small"
                         variant="outlined"
                       />

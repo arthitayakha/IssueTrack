@@ -15,6 +15,7 @@
     "genericError": "เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง",
     "errorTitle": "เข้าสู่ระบบไม่สำเร็จ",
     "errorInvalidCredentials": "อีเมลหรือรหัสผ่านไม่ถูกต้อง กรุณาตรวจสอบข้อมูลและลองใหม่อีกครั้ง",
+    "errorTooShort": "รหัสผ่านต้องมีอย่างน้อย 6 ตัว",
     "errorNetwork": "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาลองใหม่อีกครั้ง",
     "footerHelp": "ติดต่อผู้ดูแลระบบเพื่อขอสิทธิ์เข้าถึง",
     "forgotPassword": "ลืมรหัสผ่าน?"
@@ -133,6 +134,9 @@
       "empty": "ยังไม่มีการ์ดที่ระบุหมวดหมู่"
     },
     "usage": {
+      "titleCompany": "ปัญหาตามบริษัท",
+      "tabCompany": "บริษัท",
+      "noCompany": "ไม่มีบริษัท",
       "title": "แอป / หมวดหมู่",
       "titleApp": "ปัญหาตามแอป",
       "titleCategory": "ปัญหาตามหมวดหมู่",
@@ -162,6 +166,7 @@
       "viewAll": "ดู {count} งาน"
     },
     "company": {
+      "allAssigned": "บริษัทที่มีงานของฉัน",
       "label": "กรองตามบริษัท",
       "all": "ทุกบริษัท"
     },
@@ -885,6 +890,7 @@
     "expiryExpiringSoonDays": "เหลือ {n} วัน ใกล้หมดอายุ",
     "expiryCritical": "วิกฤต",
     "expiryExpired": "หมดอายุแล้ว",
+    "maDepleted": "ชั่วโมง MA หมด",
     "categoryCreated": "เพิ่มหมวดหมู่สำเร็จ",
     "categoryUpdated": "แก้ไขหมวดหมู่สำเร็จ",
     "categoryDeleted": "ลบหมวดหมู่สำเร็จ",
@@ -1007,7 +1013,7 @@
       "stale": "ค้างที่สถานะ",
       "app_expiring": "ใกล้หมดอายุ",
       "app_expired": "หมดอายุแล้ว",
-      "ma_depleted": "MA หมดแล้ว",
+      "ma_depleted": "ชั่วโมง MA หมด",
       "contract_ma_remaining": "MA คงเหลือก่อนหมดอายุ",
       "app_renewed": "ต่ออายุแล้ว",
       "app_hours_purchased": "ซื้อชั่วโมงเพิ่มแล้ว",
@@ -1065,6 +1071,9 @@
     "notifyError": "ส่งการแจ้งเตือนไม่สำเร็จ กรุณาลองใหม่อีกครั้ง"
   },
   "Logs": {
+    "export": "ส่งออก",
+    "exportPdf": "ส่งออก PDF",
+    "generatedAt": "สร้างเมื่อ",
     "title": "ประวัติกิจกรรม",
     "subtitle": "ใครทำอะไรในระบบ — ทุกการกระทำ พร้อมผู้กระทำและเวลา",
     "refresh": "รีเฟรช",
@@ -1395,6 +1404,10 @@
     "genericError": "เกิดข้อผิดพลาด กรุณาลองใหม่อีกครั้ง",
     "loadError": "ไม่สามารถโหลดกฎได้",
     "retry": "ลองใหม่อีกครั้ง",
+    "columnRule": "กฎ",
+    "columnAction": "การกระทำ",
+    "columnEnabled": "เปิดใช้งาน",
+    "columnActions": "การจัดการ",
     "enabled": "เปิดใช้งาน",
     "disabled": "ปิดใช้งาน",
     "delete": "ลบ",

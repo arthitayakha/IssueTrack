@@ -22,7 +22,7 @@ import NoteAltOutlinedIcon from "@mui/icons-material/NoteAltOutlined";
 import Visibility from "@mui/icons-material/Visibility";
 import VisibilityOff from "@mui/icons-material/VisibilityOff";
 import { Link as MuiLink } from "@mui/material";
-import { apiFetch, ApiError } from "@/lib/api";
+import { apiFetch, ApiError, isNetworkError } from "@/lib/api";
 import { AuthUser, useAuthStore } from "@/lib/auth-store";
 import { Link, useRouter } from "@/i18n/navigation";
 
@@ -52,7 +52,16 @@ function LoginPageInner() {
       setSession(res.accessToken, res.user, rememberMe);
       router.push(next);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : t("genericError"));
+      // Show our own localized wording — never the API's raw English string
+      // ("Invalid email or password" / class-validator's MinLength message).
+      // The form values stay as typed so the user can correct just one field.
+      if (isNetworkError(err)) {
+        setError(t("errorNetwork"));
+      } else if (err instanceof ApiError && /longer than|at least 6|minLength/i.test(err.message)) {
+        setError(t("errorTooShort"));
+      } else {
+        setError(t("errorInvalidCredentials"));
+      }
     } finally {
       setLoading(false);
     }

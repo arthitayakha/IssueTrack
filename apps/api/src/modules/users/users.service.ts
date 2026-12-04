@@ -164,6 +164,7 @@ export class UsersService {
     const roleId = data.roleId ?? null;
     const roleName = await this.roleNameOf(roleId);
     const companyId = await this.resolveCompanyId(roleName, data.companyId ?? null);
+    const positionId = await this.validatePositionForRole(data.positionId ?? null, roleId);
     /**
      * **ระบุ field เอง ห้าม spread ร่าง body** — `create({ ...data })` จะให้
      * TypeORM copy ทุกคีย์ที่ตรงกับ entity (PlainObjectToNewEntityTransformer)
@@ -178,7 +179,7 @@ export class UsersService {
         passwordHash,
         phone: data.phone?.trim() || null,
         roleId,
-        positionId: data.positionId ?? null,
+        positionId,
         companyId,
       }),
     );
@@ -207,12 +208,18 @@ export class UsersService {
     if (data.email) user.email = data.email;
     if (data.name) user.name = data.name;
     if (data.phone !== undefined) user.phone = data.phone?.trim() || null;
+    const roleChanged = data.roleId !== undefined && data.roleId !== user.roleId;
     if (data.roleId !== undefined) user.roleId = data.roleId;
     if (data.password) {
       user.passwordHash = await bcrypt.hash(data.password, 12);
     }
     if (data.positionId !== undefined) {
-      user.positionId = data.positionId;
+      user.positionId = await this.validatePositionForRole(data.positionId, user.roleId);
+    } else if (roleChanged && user.positionId !== null) {
+      const position = await this.positions.findOne({ where: { id: user.positionId } });
+      if (!position || !position.isActive || position.roleId !== user.roleId) {
+        user.positionId = null;
+      }
     }
 
     /**
@@ -252,6 +259,18 @@ export class UsersService {
   private async roleNameOf(roleId: number | null): Promise<string | null> {
     if (!roleId) return null;
     return (await this.roles.findOne({ where: { id: roleId } }))?.name ?? null;
+  }
+
+  private async validatePositionForRole(
+    positionId: number | null | undefined,
+    roleId: number | null,
+  ): Promise<number | null> {
+    if (positionId == null) return null;
+    const position = await this.positions.findOne({ where: { id: positionId } });
+    if (!position || !position.isActive || position.roleId !== roleId) {
+      throw new BadRequestException("Position does not belong to the selected role");
+    }
+    return position.id;
   }
 
   /**

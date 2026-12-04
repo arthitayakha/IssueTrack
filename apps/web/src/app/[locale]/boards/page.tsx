@@ -956,14 +956,14 @@ const TrelloCardContent = memo(function TrelloCardContent({
       )}
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, mb: 0.75 }}>
         {issue.appName && (
-          <Box sx={appChipSx(theme)}>
+          <Box sx={{ ...appChipSx(theme), maxWidth: "35%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {issue.appName}
           </Box>
         )}
         <Typography
           variant="subtitle2"
           fontWeight={700}
-          sx={{ lineHeight: 1.45, fontSize: "0.86rem", flex: 1, minWidth: 0 }}
+          sx={{ lineHeight: 1.45, fontSize: "0.86rem", flex: 1, minWidth: 0, overflowWrap: "anywhere" }}
         >
           {issue.title}
         </Typography>
@@ -978,7 +978,7 @@ const TrelloCardContent = memo(function TrelloCardContent({
       {/* footer — ความสำคัญ (ถ้ามี) มาก่อน แล้วตามด้วยวันที่ ชิดซ้ายด้วยกัน
           (ตัดแถว priority ออกต่างหากเพื่อให้การ์ดสั้นลง) · คอมเมนต์/ไฟล์แนบ
           + avatar ชิดขวา · ไม่มี chip = วันที่ชิดซ้ายแบบเดิมเป๊ะ */}
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mt: 0.5, gap: 0.5 }}>
+      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mt: 0.5, gap: 0.5, minWidth: 0 }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.35, minWidth: 0 }}>
           {issue.priorityName && (
             <Box
@@ -1198,6 +1198,11 @@ const TrelloCard = memo(function TrelloCard({
       onClick={() => onOpen?.(issue)}
       elevation={0}
       sx={{
+        width: "100%",
+        maxWidth: "100%",
+        minWidth: 0,
+        boxSizing: "border-box",
+        overflow: "hidden",
         p: 1.5,
         mb: 1.25,
         cursor: issue.isLocked ? "pointer" : "grab",
@@ -1390,6 +1395,8 @@ const KanbanColumn = memo(function KanbanColumn({
         width: 288,
         minWidth: 288,
         maxWidth: 288,
+        boxSizing: "border-box",
+        overflow: "hidden",
         bgcolor: isDropTarget ? "primary.50" : "grey.50",
         borderRadius: "16px",
         p: 1.75,
@@ -1441,6 +1448,8 @@ const KanbanColumn = memo(function KanbanColumn({
           sx={{
             flexGrow: 1,
             overflowY: "auto",
+            overflowX: "hidden",
+            minWidth: 0,
             minHeight: 200,
             transition: "min-height 0.2s ease",
             pointerEvents: "auto",

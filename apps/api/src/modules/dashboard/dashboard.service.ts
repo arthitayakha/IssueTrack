@@ -231,10 +231,30 @@ export class DashboardService {
     requested: DashboardScope,
     user?: AuthUser | null,
   ): Promise<DashboardScope> {
+    if (user?.roleName === "programmer") return "assigned";
     if (requested !== "all") return requested;
     if (!user) return "all";
     const perms = await this.permissions.getUserPermissions(user.roleId, user.positionId);
     return perms.includes("dashboard.overview.view") ? "all" : "own";
+  }
+
+  /** Companies represented by live issues in the requested dashboard scope. */
+  async availableCompanies(
+    requestedScope: DashboardScope,
+    user?: AuthUser | null,
+  ): Promise<Array<{ id: number; name: string }>> {
+    const scope = await this.effectiveScope(requestedScope, user);
+    const uid = Number(user?.id ?? 0);
+    const raw = await this.baseQb(scope, uid)
+      .innerJoin("issue.customer", "reporter")
+      .innerJoin("reporter.company", "company")
+      .select("company.id", "id")
+      .addSelect("company.name", "name")
+      .groupBy("company.id")
+      .addGroupBy("company.name")
+      .orderBy("company.name", "ASC")
+      .getRawMany();
+    return raw.map((row) => ({ id: Number(row.id), name: String(row.name) }));
   }
 
   /**

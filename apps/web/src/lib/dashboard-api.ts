@@ -5,6 +5,7 @@ import type {
   DashboardRange,
   DashboardScope,
   DashboardSummary,
+  DashboardCompanyOption,
   DashboardTrendIssue,
   DashboardTrendSeries,
 } from "@kanban/shared";
@@ -47,6 +48,13 @@ export async function fetchDashboardSummary(
   if (statusId != null) params.set("statusId", String(statusId));
   if (companyIds && companyIds.length > 0) params.set("companyIds", companyIds.join(","));
   return apiFetch<DashboardSummary>(`/dashboard/summary?${params}`, {}, getToken());
+}
+
+export async function fetchDashboardCompanies(
+  scope: DashboardScope,
+): Promise<DashboardCompanyOption[]> {
+  const params = new URLSearchParams({ scope });
+  return apiFetch<DashboardCompanyOption[]>(`/dashboard/companies?${params}`, {}, getToken());
 }
 
 /**

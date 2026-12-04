@@ -226,9 +226,10 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
   // view mode = plain text + "แก้ไข"; edit mode = inputs + the ยกเลิก/บันทึก
   // footer (which is what keeps the idle popup free of any empty strip)
   const [editMode, setEditMode] = useState(false);
-  // validation message, shown on the footer's reserved line so the card
-  // never has to grow around it
-  const [formError, setFormError] = useState<string | null>(null);
+  // field-level validation messages — shown directly under the offending input
+  // (MUI `helperText`) instead of on the footer, so the message sits next to
+  // the red box it explains
+  const [nameError, setNameError] = useState<string | null>(null);
 
   // the form itself
   const [name, setName] = useState(user?.name ?? "");
@@ -263,7 +264,8 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
   const resetSubDialogs = useCallback(() => {
     setEditor(null);
     setEditMode(false);
-    setFormError(null);
+    setNameError(null);
+    setEmailError(null);
     setPhotoMenuEl(null);
     setConfirmPassword("");
     setPwCurrent("");
@@ -385,7 +387,7 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
 
   /** Enters edit mode with a clean slate (the แก้ไข ✎ button). */
   function startEdit() {
-    setFormError(null);
+    setNameError(null);
     setEmailError(null);
     setEditMode(true);
   }
@@ -395,7 +397,7 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
     setName(user?.name ?? "");
     setEmail(user?.email ?? "");
     setEmailError(null);
-    setFormError(null);
+    setNameError(null);
     setEditMode(false);
   }
 
@@ -403,16 +405,15 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
   function handleSave() {
     if (!token || saving) return;
     if (!trimmedName) {
-      // the message lives on the footer's reserved line, so nothing moves
-      setFormError(t("profileNameRequired"));
+      // message sits directly under the name field, next to its red box
+      setNameError(t("profileNameRequired"));
       return;
     }
     if (!EMAIL_RE.test(trimmedEmail)) {
       setEmailError(t("emailInvalid"));
-      setFormError(t("emailInvalid"));
       return;
     }
-    setFormError(null);
+    setNameError(null);
     if (!dirty) {
       // nothing actually changed — just go back to reading the card
       setEditMode(false);
@@ -434,6 +435,7 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
    */
   async function doSave(currentPassword: string | null) {
     if (!token) return;
+    const originalEmail = user?.email ?? email;
     let step: "email" | "name" | null = null;
     setSaving(true);
     try {
@@ -488,7 +490,11 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
                 : t("genericError");
       notify(message, "error");
       if (step === "email" && retryable) {
-        setConfirmPassword(""); // let the user type it again
+        // The attempted address was not saved. Restore the value that is
+        // actually on the account so the editor never shows a rejected email.
+        setEmail(originalEmail);
+        setConfirmPassword("");
+        setEditor(null);
       } else {
         setEditor(null); // the form stays open with the fields still dirty
       }
@@ -790,11 +796,12 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
                 value={name}
                 onChange={(event) => {
                   setName(event.target.value);
-                  setFormError(null);
+                  setNameError(null);
                 }}
                 onKeyDown={handleFieldKeyDown}
                 inputProps={{ maxLength: 100, autoComplete: "name" }}
-                error={trimmedName === ""}
+                error={Boolean(nameError)}
+                helperText={nameError ?? " "}
               />
             ) : (
               <Typography variant="body2" color="text.primary">
@@ -815,11 +822,11 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
                 onChange={(event) => {
                   setEmail(event.target.value);
                   setEmailError(null);
-                  setFormError(null);
                 }}
                 onKeyDown={handleFieldKeyDown}
                 inputProps={{ autoComplete: "email" }}
                 error={Boolean(emailError)}
+                helperText={emailError ?? " "}
               />
             ) : (
               <Typography variant="body2" color="text.primary">
@@ -838,7 +845,8 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
                 value={phone}
                 onChange={(event) => {
                   setPhone(event.target.value);
-                  setFormError(null);
+                  setNameError(null);
+                  setEmailError(null);
                 }}
                 onKeyDown={handleFieldKeyDown}
                 inputProps={{ maxLength: 30, autoComplete: "tel" }}
@@ -895,20 +903,14 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
 
       {/* The footer is always there so the reset link has a home (bottom-left,
           on the same row as ยกเลิก / บันทึก) — it is never an empty strip
-          because the link is always in it. The buttons and the caption slot
-          only appear while editing; the slot keeps the row at a fixed height
-          when a validation message does show up. */}
+          because the link is always in it. Validation messages now sit under
+          the offending input itself (helperText), so no caption slot here. */}
       <DialogActions sx={{ px: 3, py: 2, gap: 1 }}>
         <Box
           sx={{ flex: 1, minWidth: 0, minHeight: 40, display: "flex", alignItems: "center" }}
         >
           <LinkButton onClick={openPasswordReset}>{t("passwordResetLink")}</LinkButton>
         </Box>
-        {formError && (
-          <Typography variant="caption" color="error">
-            {formError}
-          </Typography>
-        )}
         {editMode && (
           <>
             <Button color="inherit" onClick={cancelEdit} disabled={saving}>

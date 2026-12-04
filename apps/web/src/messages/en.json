@@ -15,6 +15,7 @@
     "genericError": "Something went wrong. Please try again.",
     "errorTitle": "Sign-in failed",
     "errorInvalidCredentials": "Email or password is incorrect. Please check your details and try again.",
+    "errorTooShort": "Password must be at least 6 characters.",
     "errorNetwork": "Cannot reach the server. Please try again.",
     "footerHelp": "Contact your administrator to get access",
     "forgotPassword": "Forgot password?"
@@ -133,6 +134,9 @@
       "empty": "No issues with a category yet"
     },
     "usage": {
+      "titleCompany": "Issues by company",
+      "tabCompany": "Companies",
+      "noCompany": "No company",
       "title": "App / category",
       "titleApp": "Issues by app",
       "titleCategory": "Issues by category",
@@ -163,7 +167,8 @@
     },
     "company": {
       "label": "Filter by company",
-      "all": "All companies"
+      "all": "All companies",
+      "allAssigned": "All companies with my work"
     },
     "cards": "cards",
     "errorTitle": "Could not open the dashboard",
@@ -892,6 +897,7 @@
     "expiryExpiringSoonDays": "{n} day(s) left · Expiring soon",
     "expiryCritical": "Critical",
     "expiryExpired": "Expired",
+    "maDepleted": "MA hours depleted",
     "categoryCreated": "Category created successfully",
     "categoryUpdated": "Category updated successfully",
     "categoryDeleted": "Category deleted successfully",
@@ -1007,7 +1013,7 @@
       "stale": "stuck in status",
       "app_expiring": "expiring soon",
       "app_expired": "expired",
-      "ma_depleted": "MA exhausted",
+      "ma_depleted": "MA hours depleted",
       "contract_ma_remaining": "MA left before expiry",
       "app_renewed": "renewed",
       "app_hours_purchased": "hours purchased",
@@ -1071,10 +1077,13 @@
     "retry": "Try again",
     "loadError": "Failed to load the activity log",
     "total": "{count} entries",
+    "export": "Export",
+    "exportPdf": "Export PDF",
     "exportCsv": "Export CSV",
     "exporting": "Exporting...",
     "exportDone": "Exported {count} entries",
     "exportFailed": "Export failed",
+    "generatedAt": "Generated at",
     "filters": {
       "actor": "Actor",
       "actorAll": "Everyone",
@@ -1389,6 +1398,10 @@
     "genericError": "Something went wrong. Please try again.",
     "loadError": "Failed to load rules",
     "retry": "Try again",
+    "columnRule": "Rule",
+    "columnAction": "Action",
+    "columnEnabled": "Active",
+    "columnActions": "Actions",
     "enabled": "Active",
     "disabled": "Inactive",
     "delete": "Delete",

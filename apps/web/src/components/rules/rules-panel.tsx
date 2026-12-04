@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, CircularProgress, Typography, useTheme } from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Typography } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
-import HistoryIcon from "@mui/icons-material/History";
 import { useTranslations } from "next-intl";
 import { useAuthStore } from "@/lib/auth-store";
 import { useNotification } from "@/components/notification";
@@ -12,7 +11,6 @@ import { isApiError, errorMessage } from "@/lib/api";
 import type { RuleDto } from "@kanban/shared";
 import RuleList from "@/components/rules/rule-list-paginated";
 import RuleWizardDialog from "@/components/rules/rule-wizard-dialog";
-import RunHistoryDialog from "@/components/rules/run-history-dialog";
 
 interface RulesPanelProps {
   /**
@@ -25,17 +23,17 @@ interface RulesPanelProps {
 }
 
 /**
- * The rules list **body** (fetch + loading/error/empty + `RuleList`) + ปุ่มหัวแท็บ
- * ("ดูประวัติการทำงาน" / "สร้างกฎ") + ป๊อปอัพสร้าง/แก้ไขกฎ (`RuleWizardDialog`)
- * + ป๊อปอัพประวัติการทำงาน (`RunHistoryDialog`) — หน้า `/automation` (list),
- * `/automation/new`, `/automation/[id]` และ `/automation/runs` (ประวัติ) ถูกถอด
- * ออกเป็น 307 redirect ไปแท็บนี้ทั้งหมด เหลือ host เดียวคือแท็บ "ระบบอัตโนมัติ"
- * ใน `/master-data` ซึ่งตอนนี้ส่งมาแค่ `canUpdate` — ปุ่มเปิดป๊อปอัพทั้งสองจึง
- * อยู่ใน component นี้เพราะ state ของป๊อปอัพกับการรีเฟรชรายการต้องอยู่ที่เดียวกัน
+ * The rules list **body** (fetch + loading/error + `RuleList`) + ปุ่มหัวแท็บ
+ * ("สร้างกฎ") + ป๊อปอัพสร้าง/แก้ไขกฎ (`RuleWizardDialog`) — หน้า `/automation`
+ * (list), `/automation/new`, `/automation/[id]` และ `/automation/runs` (ประวัติ)
+ * ถูกถอดออกเป็น 307 redirect ไปแท็บนี้ทั้งหมด เหลือ host เดียวคือแท็บ
+ * "ระบบอัตโนมัติ" ใน `/master-data` ซึ่งตอนนี้ส่งมาแค่ `canUpdate` — ปุ่มเปิด
+ * ป๊อปอัพจึงอยู่ใน component นี้เพราะ state ของป๊อปอัพกับการรีเฟรชรายการ
+ * ต้องอยู่ที่เดียวกัน แถบแท็บ/ตัวกรองกับข้อความว่างอยู่ใน `RuleList` เสมอ
+ * (แม้ไม่มีกฎในสถานะที่เลือก) เพื่อให้เปลี่ยนสถานะได้โดยไม่หายแถบควบคุม
  */
 export default function RulesPanel({ canUpdate }: RulesPanelProps) {
   const t = useTranslations("Automation");
-  const theme = useTheme();
   const token = useAuthStore((s) => s.token);
   const { notify } = useNotification();
 
@@ -58,13 +56,6 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
    * state ใหม่ (โหลด reference + duplicate list ใหม่) ไม่ใช่ค่าค้างจากครั้งก่อน
    */
   const [wizard, setWizard] = useState<null | { rule?: RuleDto }>(null);
-  /**
-   * ป๊อปอัพ "ประวัติการทำงาน" — `false` = ปิด, `true` = เปิด (mount เฉพาะตอนเปิด
-   * เหมือน wizard: เปิดใหม่ fetch ตาราง + dropdown กรอง ใหม่ทุกครั้ง) เดิมเป็น
-   * <Link> ไปหน้าเต็ม `/automation/runs` ซึ่งตอนนี้ถูกถอดเป็น 307 redirect แล้ว
-   */
-  const [historyOpen, setHistoryOpen] = useState(false);
-
   useEffect(() => {
     let cancelled = false;
     async function load() {
@@ -155,9 +146,8 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
   /**
    * แถวปุ่มหัวแท็บ — ย้ายมาจาก `/master-data` (เดิมเป็น chrome ของ host) เพราะ
    * ปุ่ม "สร้างกฎ" เปิดป๊อปอัพที่ component นี้ถือ state อยู่
-   * — ปุ่ม "ดูประวัติการทำงาน" เดิมเป็น <Link> ไป `/automation/runs` ตอนนี้เป็น
-   * onClick เปิดป๊อปอัพ (RunHistoryDialog) แทน — หน้านั้นถูกถอดเป็น 307 redirect
-   * ไปแท็บเดียวกันแล้ว เหมือนหน้า list/wizard/edit ที่ถอดไปก่อนหน้า
+   * — ปุ่ม "ดูประวัติการทำงาน" ถูกเอาออกตามคำสั่งผู้ใช้ (key i18n
+   * `Automation.history` เก็บไว้ตามกติกา keep-unused-keys)
    */
   const header = (
     <Box
@@ -175,13 +165,6 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
       }}
     >
       <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-        <Button
-          variant="outlined"
-          startIcon={<HistoryIcon />}
-          onClick={() => setHistoryOpen(true)}
-        >
-          {t("history")}
-        </Button>
         {canUpdate && (
           <Button variant="contained" startIcon={<AddIcon />} onClick={() => setWizard({})}>
             {t("create")}
@@ -215,15 +198,6 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
         >
           <Typography>{error}</Typography>
         </Alert>
-      ) : rules.length === 0 ? (
-        <Box sx={{ py: 8, textAlign: "center" }}>
-          <Typography variant="h6" fontWeight={700} sx={{ color: theme.palette.navy.main }}>
-            {t("emptyTitle")}
-          </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-            {t("emptyDescription")}
-          </Typography>
-        </Box>
       ) : (
         <RuleList
           rules={rules}
@@ -247,8 +221,6 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
           onSaved={() => setReloadKey((k) => k + 1)}
         />
       )}
-
-      {historyOpen && <RunHistoryDialog onClose={() => setHistoryOpen(false)} />}
     </Box>
   );
 }
