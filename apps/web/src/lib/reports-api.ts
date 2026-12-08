@@ -52,6 +52,8 @@ export type StatusKey = "backlog" | "todo" | "doing" | "review" | "done";
  * และคอลัมน์ "ประเภท" ของตาราง ให้สองที่อ่าน type เดียวกัน
  */
 export type ContractKind = "renew" | "buy";
+/** Types exposed by the company report's type filter. */
+export type ReportKind = ContractKind | "expired" | "cancelled";
 
 /** ค่าที่ตัวกรองประเภทงานรับได้ — whitelist ชุดเดียวกับฝั่ง backend. */
 export const TASK_TYPE_VALUES: IssueTaskType[] = ["bug", "ma", "requirement"];
@@ -112,7 +114,7 @@ export interface ReportFilters {
    * `buy` = ซื้อชั่วโมง · **ใช้เฉพาะมุมมอง "ตามบริษัท"** ซึ่งแถวถูกสร้างใน
    * เบราว์เซอร์ (`buildCompanyRows`) จึงกรองฝั่ง client ล้วน ไม่มี API call
    */
-  kinds: ContractKind[];
+  kinds: ReportKind[];
 }
 
 export const EMPTY_FILTERS: ReportFilters = {
@@ -298,7 +300,7 @@ export interface CompanyRow {
    * แถวสัญญานี้มาจากอะไร — `renew` / `buy` หรือ **`expired`** (แถวที่สร้างขึ้น
    * ตอนแสดงผลสำหรับงานที่แจ้งหลังสัญญาหมดอายุ — ไม่มีแถวจริงใน `app_companies`)
    */
-  kind: ContractKind | "expired" | null;
+  kind: ReportKind | null;
   /** แถว "รายการช่วงหมดอายุ" — ไม่มี record จริง จึงห้ามแก้/ลบ/ต่ออายุ */
   isExpiredGap?: boolean;
   /** จำนวนงานหลังหมดอายุ (คอลัมน์ "รายการที่ตัด" ของแถวนี้) */
@@ -781,6 +783,21 @@ export function fetchAssigneeTasks(group: AssigneeGroup, filters: ReportFilters)
   return group === "unassigned" ? fetchUnassignedTasks(filters) : fetchPersonTasks(group, filters);
 }
 
+/** Full task list for exports; the screen keeps the 50-row expansion cap. */
+export async function fetchAllAssigneeTasks(
+  group: AssigneeGroup,
+  filters: ReportFilters,
+): Promise<IssueRow[]> {
+  const rows = await fetchAllReportRows("issues", {
+    filters:
+      group === "unassigned"
+        ? { ...filters, noAssignee: true }
+        : { ...filters, assigneeIds: [group] },
+    sort: DEFAULT_SORT.issues,
+  });
+  return rows as IssueRow[];
+}
+
 /* ------------------------------------------------------------------ */
 /* Filter options                                                      */
 /* ------------------------------------------------------------------ */
@@ -1003,16 +1020,11 @@ export function buildCompanyRows(
   sort: SortState,
 ): CompanyRow[] {
   /**
-   * ตัวกรองบริษัทในมุมมองนี้เดินตามเส้น **งาน → แอป → บริษัท** (`app_companies`)
-   * — `issues` ไม่มี `company_id` จึงระบุคู่ไม่ได้โดยตรง (ดูเงื่อนไข
-   * `wantedCompanies` ด้านล่าง; แอปที่ยังไม่ผูกบริษัท = แถว `[null]` ที่ถูก
-   * ตัดออกเมื่อมี filter บริษัท บรรทัดถัดไป)
-   *
-   * `users.company_id` (migration 1816) ถูกใช้กรองทั้ง**บอร์ด**และ**รายงานมุม view
-   * รายการปัญหา/สรุป** แล้ว (`issues.service.ts` → `companyReporterIds`,
-   * `reports.service.ts` → `applyIssueDims`) — เหลือ**มุมนี้มุมเดียว**ที่ยังเดิน
-   * เส้นงาน → แอป → บริษัท เพราะแถวของมุมนี้คือ "คู่สัญญา แอป×บริษัท"
-   * ไม่ใช่ "งานของคนคนหนึ่ง"
+   * มุมมองนี้คือ**ข้อมูลสัญญา แอป×บริษัท** (`app_companies`) ไม่ใช่รายการแอป
+   * — แอปที่ยังไม่ได้ผูกบริษัทเลย (เช่น WMS) ถูกข้ามไปตั้งแต่ต้น (ไม่มีคู่สัญญา
+   * ก็ไม่มีแถว) · `users.company_id` (migration 1816) ถูกใช้กรองทั้ง**บอร์ด**และ
+   * **รายงานมุม view รายการปัญหา/สรุป** (`issues.service.ts` → `companyReporterIds`,
+   * `reports.service.ts` → `applyIssueDims`) — มุมนี้ต่างหากที่อิงคู่สัญญาโดยตรง
    */
   const q = filters.search.trim().toLocaleLowerCase();
   const wantedCompanies = new Set(filters.companyIds);
@@ -1021,43 +1033,49 @@ export function buildCompanyRows(
 
   const rows: Array<Omit<CompanyRow, "isLatestOfPair">> = [];
   for (const app of contracts) {
-    // app ยังไม่ผูกบริษัท → 1 แถวว่าง (ไม่ใช่ 0 แถว) เพื่อไม่ให้หายเงียบ
-    const links: Array<AppCompanyLink | null> =
-      app.companies.length > 0 ? app.companies : [null];
+    /**
+     * มุมมองนี้คือ**ข้อมูลสัญญาของบริษัท** (คู่ แอป×บริษัท) ไม่ใช่รายการแอป
+     * — แอปที่ยังไม่ได้ผูกบริษัทเลย (เช่น WMS) **ต้องไม่โชว์** (เดิมสร้าง
+     * แถว `[null]` ไว้ 1 แถวทำให้แถว "—" ลอย ๆ ปรากฏในรายงาน)
+     */
+    if (app.companies.length === 0) continue;
+    const links: AppCompanyLink[] = app.companies;
 
     for (const link of links) {
-      if (wantedCompanies.size > 0 && (link == null || !wantedCompanies.has(link.id))) {
+      if (wantedCompanies.size > 0 && !wantedCompanies.has(link.id)) {
         continue;
       }
       if (wantedApps.size > 0 && !wantedApps.has(app.id)) continue;
-      /**
-       * **ประเภทสัญญา** — เลือก renew/buy แล้วแถวที่ `kind` ว่าง (แอปยังไม่ผูก
-       * บริษัท → ไม่มีรอบสัญญาเลย) ถูกตัดออก เหมือน filter บริษัทที่ตัดแถว
-       * `[null]` อยู่แล้ว — สองฝั่งต้องตรงกัน ไม่งั้นจะเหลือแถว `—` ลอย ๆ
-       * ตอนเปิด filter ค้างอยู่
-       */
-      if (wantedKinds.size > 0 && (link == null || !wantedKinds.has(link.kind))) {
+      /** ประเภทสัญญาของรอบนี้ — `renew` / `buy` หรือ `cancelled` */
+      const rowKind: ReportKind | null = link.cancelledAt ? "cancelled" : link.kind ?? null;
+      // Keep the full base set when `expired` is selected: synthetic expired
+      // rows are created by withExpiredContractRows after this function.
+      if (
+        wantedKinds.size > 0 &&
+        !wantedKinds.has("expired") &&
+        (rowKind == null || !wantedKinds.has(rowKind))
+      ) {
         continue;
       }
       if (
         q &&
         !app.name.toLocaleLowerCase().includes(q) &&
-        !(link?.name ?? "").toLocaleLowerCase().includes(q)
+        !link.name.toLocaleLowerCase().includes(q)
       ) {
         continue;
       }
       rows.push({
         appId: app.id,
         appName: app.name,
-        companyId: link?.id ?? null,
-        companyName: link?.name ?? null,
+        companyId: link.id,
+        companyName: link.name,
         // ประเภทของแถวนั้น — `GET /apps` ส่ง `kind` มาอยู่แล้ว (ไม่ยิงขอเพิ่ม)
-        kind: link?.kind ?? null,
-        startedAt: link?.startedAt ?? null,
-        expiresAt: link?.expiresAt ?? null,
-        maHours: link?.maHours ?? null,
+        kind: rowKind,
+        startedAt: link.startedAt ?? null,
+        expiresAt: link.expiresAt ?? null,
+        maHours: link.maHours ?? null,
         // แถวละ 1 รอบ → recordId ของรอบนั้น (คอลัมน์ "รายการที่ตัด" ใช้ตัวนี้)
-        recordId: link?.recordId ?? null,
+        recordId: link.recordId,
       });
     }
   }
@@ -1105,10 +1123,9 @@ export function withExpiredContractRows(
   rows: CompanyRow[],
   countsByRecord: Map<number, UsageCount>,
   /** เปิดกรอง "ประเภท" อยู่ → ไม่เติมแถวจำลองที่ไม่ตรงตัวกรอง */
-  kindFilter: ContractKind[] = [],
+  kindFilter: ReportKind[] = [],
 ): CompanyRow[] {
   const base = rows.filter((row) => row.kind !== "expired");
-  if (kindFilter.length > 0) return base;
   const latestByPair = new Map<string, CompanyRow>();
   for (const row of base) {
     if (row.recordId == null) continue;
@@ -1137,6 +1154,10 @@ export function withExpiredContractRows(
       maHours: null,
       isLatestOfPair: false,
     });
+  }
+  if (kindFilter.length > 0) {
+    const wanted = new Set(kindFilter);
+    return out.filter((row) => row.kind != null && wanted.has(row.kind));
   }
   return out;
 }

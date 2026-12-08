@@ -429,7 +429,12 @@ export default function SystemDetailDialog({
                     </Button>
                   )}
                   {canRenew && (
-                    <Button variant="outlined" sx={{ flex: 1, minWidth: 120 }} onClick={onRenew}>
+                    <Button
+                      variant="outlined"
+                      color="primary"
+                      sx={{ flex: 1, minWidth: 120 }}
+                      onClick={onRenew}
+                    >
                       {t("renewAction")}
                     </Button>
                   )}

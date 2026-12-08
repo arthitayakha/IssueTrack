@@ -156,14 +156,6 @@ export class PositionsService {
     if (!position) {
       throw new NotFoundException(`Position ${id} not found`);
     }
-    if (!isActive) {
-      const userCount = await this.users.count({ where: { positionId: id } });
-      if (userCount > 0) {
-        throw new ConflictException(
-          `Cannot deactivate position "${position.name}" because it has ${userCount} user(s) assigned`,
-        );
-      }
-    }
     position.isActive = isActive;
     await this.positions.save(position);
     return { id: position.id, name: position.name, isActive: position.isActive };

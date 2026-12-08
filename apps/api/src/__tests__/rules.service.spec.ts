@@ -256,6 +256,30 @@ describe("RulesService", () => {
       expect(rules.create).not.toHaveBeenCalled();
     });
 
+    it("rejects opposing add/remove label rules for the same status and label", async () => {
+      const { service, rules } = makeService();
+      rules.find.mockResolvedValue([
+        storedRule({
+          actionKey: "issue.remove_label",
+          actionConfig: { label: "7" },
+        }),
+      ]);
+
+      await expect(
+        service.create(
+          {
+            triggerKey: "issue.moved",
+            templateKey: "moved_to",
+            actionKey: "issue.add_label",
+            actionConfig: { label: "7" },
+            conditions: [{ field: "to_status", operator: "=", value: "4" }],
+          },
+          ACTOR,
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(rules.create).not.toHaveBeenCalled();
+    });
+
     it("counts a paused rule as a duplicate — it still exists", async () => {
       const { service, rules } = makeService();
       rules.find.mockResolvedValue([storedRule({ isActive: false })]);

@@ -14,6 +14,7 @@ import {
   Typography,
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
+import AppsIcon from "@mui/icons-material/Apps";
 import BusinessIcon from "@mui/icons-material/Business";
 import FilterListIcon from "@mui/icons-material/FilterList";
 import ScheduleIcon from "@mui/icons-material/Schedule";
@@ -175,6 +176,7 @@ export default function SystemsPage() {
    * เลือกหลายค่าใน section เดียวกัน = OR, ข้าม section = AND · array ว่าง = ไม่กรอง
    */
   const [search, setSearch] = useState("");
+  const [appIds, setAppIds] = useState<number[]>([]);
   /** ค่าคือ `company_id` (ฟิลด์ `link.id`) */
   const [companyIds, setCompanyIds] = useState<number[]>([]);
   const [expiryFilters, setExpiryFilters] = useState<ExpiryFilterValue[]>([]);
@@ -280,7 +282,8 @@ export default function SystemsPage() {
    * แค่เลือกคำให้ตรงกับสิ่งที่เซิร์ฟเวอร์ส่งกลับมา
    */
   const ownCompanyId = user?.companyId ?? null;
-  const hasActiveFilters = search.trim().length > 0 || companyIds.length > 0 || expiryFilters.length > 0;
+  const hasActiveFilters =
+    search.trim().length > 0 || appIds.length > 0 || companyIds.length > 0 || expiryFilters.length > 0;
   const emptyLabel = useMemo(() => {
     if (hasActiveFilters) return t("noMatch");
     if (roleName !== "customer") return t("noRows");
@@ -288,8 +291,8 @@ export default function SystemsPage() {
   }, [hasActiveFilters, roleName, ownCompanyId, t]);
 
   const queryKey = useMemo(
-    () => JSON.stringify({ search: search.trim(), companyIds, expiryFilters, refreshVersion, token }),
-    [search, companyIds, expiryFilters, refreshVersion, token],
+    () => JSON.stringify({ search: search.trim(), appIds, companyIds, expiryFilters, refreshVersion, token }),
+    [search, appIds, companyIds, expiryFilters, refreshVersion, token],
   );
 
   const loadRows = useCallback(
@@ -318,6 +321,7 @@ export default function SystemsPage() {
       try {
         const res = await fetchSystemsApps(targetPage, PAGE_SIZE, {
           search: search.trim(),
+          appIds,
           companyIds,
           expiry: expiryFilters,
           ...focus,
@@ -350,7 +354,7 @@ export default function SystemsPage() {
         }
       }
     },
-    [queryKey, search, companyIds, expiryFilters],
+    [queryKey, search, appIds, companyIds, expiryFilters],
   );
 
   useEffect(() => {
@@ -417,12 +421,7 @@ export default function SystemsPage() {
     return row.link.expiryStatus === "expired" || (daysLeft !== null && daysLeft <= 0);
   }
 
-  /**
-   * เช็ก "MA หมด" ของแถวนั้น — ใช้ร่วมกันระหว่างปุ่ม "ซื้อชั่วโมง" (ตาราง)
-   * กับ "ยกเลิกสัญญา" (ป๊อปอัพ) เพื่อให้สองปุ่มตรงกันเสมอ · fail-closed:
-   * ยังดึง "ใช้ไป" ไม่สำเร็จ (`usageStatus !== "ready"`) หรือยังไม่เคยกรอก
-   * `maHours` (`null`) → ไม่รู้ว่าหมด → ไม่โชว์ปุ่มยกเลิก
-   */
+  /** เช็กว่า MA ของรอบสัญญานี้ถูกใช้หมดแล้วหรือยัง */
   function isMaExhausted(row: SystemRow): boolean {
     if (usageStatus !== "ready") return false;
     const ma = row.link.maHours;
@@ -447,7 +446,16 @@ export default function SystemsPage() {
    */
   function canBuyHours(row: SystemRow): boolean {
     if (!canUpdate || row.link.cancelledAt) return false;
+    /**
+     * ใช้เงื่อนไขเดียวกับชิป "หมดอายุแล้ว" / `canRenew()` — เช็คทั้งสถานะที่
+     * เซิร์ฟเวอร์เก็บ **และวันที่จริง** · เดิมเช็คแค่ `expiryStatus === "expired"`
+     * จึงยังโชว์ปุ่ม "ซื้อชั่วโมง" บนแถวที่ชิปบอกหมดอายุแล้ว (วันที่ผ่านแล้วแต่
+     * `expiryStatus` ใน DB ยังเป็น `critical`/เก่าอยู่) — ซื้อชม. บนสัญญาที่จบ
+     * แล้ว = ชั่วโมงลอยอยู่ในช่วงที่ปิดไป ต้องบังคับ "ต่ออายุ" แทน
+     */
     if (row.link.expiryStatus === "expired") return false;
+    const daysLeft = daysLeftIso(row.link.expiresAt ?? "");
+    if (daysLeft !== null && daysLeft <= 0) return false;
     return isMaExhausted(row);
   }
 
@@ -596,7 +604,16 @@ export default function SystemsPage() {
     [companies],
   );
 
-  const totalSelected = companyIds.length + expiryFilters.length + (search.trim() ? 1 : 0);
+  const appList = useMemo(
+    () => [...allApps].map((app) => ({ id: app.id, name: app.name })).sort((a, b) => a.name.localeCompare(b.name)),
+    [allApps],
+  );
+
+  const totalSelected = appIds.length + companyIds.length + expiryFilters.length + (search.trim() ? 1 : 0);
+  function toggleApp(id: number) {
+    setAppIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    setPage(1);
+  }
   /** กด tick = กรองทันที (ตารางกรองใน memory อยู่แล้ว) */
   function toggleCompany(id: number) {
     setCompanyIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -612,6 +629,7 @@ export default function SystemsPage() {
 
   function clearSystemFilters() {
     setSearch("");
+    setAppIds([]);
     setCompanyIds([]);
     setExpiryFilters([]);
     setPage(1);
@@ -626,6 +644,13 @@ export default function SystemsPage() {
     start: <BusinessIcon sx={{ fontSize: 16, flexShrink: 0, color: "warning.main" }} />,
   }));
 
+  const appFilterOptions: FilterOption[] = appList.map((app) => ({
+    id: app.id,
+    label: app.name,
+    checked: appIds.includes(app.id),
+    onToggle: () => toggleApp(app.id),
+  }));
+
   const expiryFilterOptions: FilterOption[] = EXPIRY_FILTERS.map((value) => ({
     id: value,
     label: t(EXPIRY_FILTER_LABEL[value]),
@@ -637,12 +662,20 @@ export default function SystemsPage() {
   }));
 
   /**
-   * section ที่ส่งเข้า popover — เรียง "บริษัท" ก่อน "สถานะอายุ"
+   * section ที่ส่งเข้า popover — เรียง "แอป", "บริษัท", "สถานะอายุ"
    *
    * `initialOpen`: section แรกเปิดค้างไว้เหมือนบอร์ด · แต่ถ้ามี filter ค้างอยู่
    * แล้วให้เปิด**เฉพาะ** section ที่มีการเลือก (กัน panel ยาวฟรี)
    */
   const filterSections: FilterSectionData[] = [
+    {
+      key: "app",
+      title: t("columnApp"),
+      icon: <AppsIcon sx={{ fontSize: 18 }} />,
+      count: appIds.length,
+      options: appFilterOptions,
+      initialOpen: totalSelected > 0 ? appIds.length > 0 : true,
+    },
     {
       key: "company",
       title: t("columnCompany"),
@@ -960,7 +993,7 @@ export default function SystemsPage() {
                           <Button
                             size="small"
                             variant="outlined"
-                            color="warning"
+                            color="error"
                             onClick={() => openRenewRecord(row)}
                             sx={{ mr: 1, textTransform: "none", whiteSpace: "nowrap" }}
                           >
@@ -1060,7 +1093,7 @@ export default function SystemsPage() {
           canUndo={canUpdate || canDelete}
           onUndo={handleUndoRecord}
           canCancel={Boolean(
-            detailRow && canUpdate && (detailRow.link.cancelledAt || isMaExhausted(detailRow)),
+            detailRow && canUpdate && (detailRow.link.cancelledAt || canRenew(detailRow)),
           )}
           onCancel={() => {
             if (detailRow) handleCancelContract(detailRow);

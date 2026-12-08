@@ -15,6 +15,7 @@ import { User } from "../auth/entities/user.entity";
 import { IssueStatus } from "../issue-statuses/entities/issue-status.entity";
 import { Category } from "../categories/entities/category.entity";
 import { Label } from "../labels/entities/label.entity";
+import { IssuePriority } from "../issue-priorities/entities/issue-priority.entity";
 import { WorkSessionsService } from "../work-sessions/work-sessions.service";
 import { WorkSession } from "../work-sessions/entities/work-session.entity";
 import { AttachmentsService } from "../attachments/attachments.service";
@@ -187,6 +188,8 @@ export class IssuesService {
     private readonly users: Repository<User>,
     @InjectRepository(IssueStatus)
     private readonly issueStatuses: Repository<IssueStatus>,
+    @InjectRepository(IssuePriority)
+    private readonly issuePriorities: Repository<IssuePriority>,
     @InjectRepository(Category)
     private readonly categories: Repository<Category>,
     @InjectRepository(Label)
@@ -951,6 +954,35 @@ private async buildFindAllQuery(
     if (!status) {
       throw new NotFoundException(`Status ${data.statusId} not found`);
     }
+    if (status.isActive === false) {
+      throw new ConflictException(`Status ${data.statusId} is inactive`);
+    }
+
+    if (data.priorityId != null) {
+      const priority = await this.issuePriorities.findOne({ where: { id: data.priorityId } });
+      if (!priority) throw new NotFoundException(`Priority ${data.priorityId} not found`);
+      if (priority.isActive === false) throw new ConflictException(`Priority ${data.priorityId} is inactive`);
+    }
+    if (data.categoryId != null) {
+      const category = await this.categories.findOne({ where: { id: data.categoryId } });
+      if (!category) throw new NotFoundException(`Category ${data.categoryId} not found`);
+      if (category.isVisible === false) throw new ConflictException(`Category ${data.categoryId} is inactive`);
+    }
+    if (data.labelId != null) {
+      const label = await this.labels.findOne({ where: { id: data.labelId } });
+      if (!label) throw new NotFoundException(`Label ${data.labelId} not found`);
+      if (label.isActive === false) throw new ConflictException(`Label ${data.labelId} is inactive`);
+    }
+    if (data.appId != null) await this.apps.assertActiveApp(data.appId);
+    for (const userId of [data.programmerId, data.customerId]) {
+      if (userId == null) continue;
+      const user = await this.users.findOne({ where: { id: userId }, relations: ["company"] });
+      if (!user) throw new NotFoundException(`User ${userId} not found`);
+      if (!user.isActive) throw new ConflictException(`User ${userId} is inactive`);
+      if (user.company?.isVisible === false) {
+        throw new ConflictException(`Company ${user.company.id} is inactive`);
+      }
+    }
 
     const issueNumber = await this.generateIssueNumber();
     const resolvedCustomerId =
@@ -1142,23 +1174,48 @@ private async buildFindAllQuery(
     }
 
     if (data.priorityId !== undefined && data.priorityId !== issue.priorityId) {
+      if (data.priorityId != null) {
+        const priority = await this.issuePriorities.findOne({ where: { id: data.priorityId } });
+        if (!priority) throw new NotFoundException(`Priority ${data.priorityId} not found`);
+        if (priority.isActive === false) throw new ConflictException(`Priority ${data.priorityId} is inactive`);
+      }
       updates.priorityId = data.priorityId;
       changes.push("priority");
     }
     if (data.categoryId !== undefined && data.categoryId !== issue.categoryId) {
+      if (data.categoryId != null) {
+        const category = await this.categories.findOne({ where: { id: data.categoryId } });
+        if (!category) throw new NotFoundException(`Category ${data.categoryId} not found`);
+        if (category.isVisible === false) throw new ConflictException(`Category ${data.categoryId} is inactive`);
+      }
       updates.categoryId = data.categoryId;
       changes.push("category");
     }
     if (data.labelId !== undefined && data.labelId !== issue.labelId) {
+      if (data.labelId != null) {
+        const label = await this.labels.findOne({ where: { id: data.labelId } });
+        if (!label) throw new NotFoundException(`Label ${data.labelId} not found`);
+        if (label.isActive === false) throw new ConflictException(`Label ${data.labelId} is inactive`);
+      }
       updates.labelId = data.labelId;
       changes.push("label");
     }
     if (data.labelIds !== undefined) {
-      const labels = data.labelIds.length
-        ? await this.labels.find({ where: data.labelIds.map((labelId) => ({ id: labelId })) })
-        : [];
-      await this.issues.save({ id, labels } as Issue);
-      changes.push("labels");
+      const currentLabelIds = (issue.labels ?? []).map((label) => label.id).sort((a, b) => a - b);
+      const nextLabelIds = [...data.labelIds].sort((a, b) => a - b);
+      const labelsUnchanged =
+        currentLabelIds.length === nextLabelIds.length &&
+        currentLabelIds.every((labelId, index) => labelId === nextLabelIds[index]);
+      if (!labelsUnchanged) {
+        const labels = data.labelIds.length
+          ? await this.labels.find({ where: data.labelIds.map((labelId) => ({ id: labelId })) })
+          : [];
+        if (labels.length !== new Set(data.labelIds).size || labels.some((label) => label.isActive === false)) {
+          throw new ConflictException("All selected labels must be active");
+        }
+        await this.issues.save({ id, labels } as Issue);
+        changes.push("labels");
+      }
     }
 
     if (data.taskType !== undefined) {
@@ -1279,7 +1336,11 @@ private async buildFindAllQuery(
       this.logger.error(`task-type field gate lookup failed for issue ${issue.id}: ${message}`);
     }
     if (!gates) return; // fail open — a broken lookup must not wedge the field
-    if (gates.taskType.size === 0) return; // no active rule → no lock
+    if (gates.taskType.size === 0 && !gates.taskTypeGlobal) return; // no rule → no lock
+    // A global rule (one that names no status) keeps the field editable
+    // EVERYWHERE — otherwise an untyped card that cannot be dragged would be
+    // impossible to fix: the user must be able to choose a type in place.
+    if (gates.taskTypeGlobal) return;
     if (issue.statusId != null && gates.taskType.has(issue.statusId)) return;
     throw new BadRequestException("The task type field is not editable in this status");
   }
@@ -1334,6 +1395,17 @@ private async buildFindAllQuery(
       throw new NotFoundException(`Status ${statusId} not found`);
     }
     if (issue.statusId === statusId) return this.toResponse(issue);
+    if (targetStatus.isActive === false) {
+      throw new ConflictException(`Status ${statusId} is inactive`);
+    }
+    if (
+      (issue.actualFixDuration == null || issue.actualFixDuration <= 0) &&
+      (await this.rulesEngine.requiresActualTimeBeforeLeaving(issue.statusId, statusId))
+    ) {
+      throw new UnprocessableEntityException(
+        "Enter actual time before moving this card out of its current status",
+      );
+    }
 
     // status locks: an active `issue.lock` rule naming the card's status
     // freezes it — checked before anything is written, like the step-only
@@ -1362,8 +1434,14 @@ private async buildFindAllQuery(
     // 400 (step-only) nor 409 (status lock) — so the board can tell this
     // refusal apart and print its own message. Fail open: no rule / paused /
     // unreadable rules → the set is empty → dragging stays free.
-    const taskTypeGates = await this.rulesEngine.taskTypeGateStatuses();
-    if (issue.statusId != null && taskTypeGates.has(issue.statusId) && !issue.taskType) {
+    const [taskTypeGates, taskTypeRequiredAll] = await Promise.all([
+      this.rulesEngine.taskTypeGateStatuses(),
+      this.rulesEngine.taskTypeRequiredAll(),
+    ]);
+    const taskTypeGated =
+      (taskTypeRequiredAll && issue.statusId != null) ||
+      (issue.statusId != null && taskTypeGates.has(issue.statusId));
+    if (taskTypeGated && !issue.taskType) {
       throw new UnprocessableEntityException(
         "Choose a task type for this card before moving it out of this status",
       );
@@ -1450,6 +1528,10 @@ private async buildFindAllQuery(
       // ประเภทงาน before the card may leave — the board refuses the drop
       // preview for an untyped card sitting in one of them ([] = no rule)
       requireTaskTypeStatusIds: [...(await this.rulesEngine.taskTypeGateStatuses())],
+      // true when an active rule names no status = every column is gated
+      taskTypeRequiredAll: await this.rulesEngine.taskTypeRequiredAll(),
+      actualTimeRequiredStatusIds: await this.rulesEngine.actualTimeRequiredStatusIds(),
+      actualTimeRequiredAll: await this.rulesEngine.actualTimeRequiredAll(),
       // statuses where a customer may permanently delete their own card (the
       // active delete-switch rule, or the entry column when none is active) —
       // the board hides "ลบ" everywhere else; the server's 403 is the backstop
@@ -2021,7 +2103,10 @@ private async buildFindAllQuery(
       // card with no status (`covered()` is false for a null statusId, so it
       // can never be typed while the rule stands) — `update()` enforces this
       // same answer before writing.
-      canEditTaskType: gates.taskType.size === 0 || covered(gates.taskType),
+      // editable in the statuses a status-specific rule names, everywhere
+      // while a global rule is on, or when no rule is active at all
+      canEditTaskType:
+        gates.taskTypeGlobal || gates.taskType.size === 0 || covered(gates.taskType),
       // locked = per-card flag or an active `issue.lock` rule covering the
       // status; a one-shot unlock releases it (the move consumes the flag)
       isLocked:

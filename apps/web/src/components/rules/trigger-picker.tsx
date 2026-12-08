@@ -35,6 +35,7 @@ interface TriggerPickerProps {
   onTriggerChange: (triggerKey: string, templateKey?: string) => void;
   onSlotChange: (slot: string, value: string) => void;
   onNeedReference: (type: RuleFieldType) => void;
+  blockedStatusIds?: ReadonlySet<string>;
 }
 
 export default function TriggerPicker({
@@ -45,6 +46,7 @@ export default function TriggerPicker({
   onTriggerChange,
   onSlotChange,
   onNeedReference,
+  blockedStatusIds = new Set<string>(),
 }: TriggerPickerProps) {
   const t = useTranslations("Automation.wizard");
   const theme = useTheme();
@@ -59,7 +61,9 @@ export default function TriggerPicker({
   function optionsFor(type: RuleFieldType): Array<{ value: string; label: string }> | null {
     switch (type) {
       case "status":
-        return refs.statuses.map((s) => ({ value: String(s.id), label: s.name }));
+        return refs.statuses
+          .filter((s) => !blockedStatusIds.has(String(s.id)))
+          .map((s) => ({ value: String(s.id), label: s.name }));
       case "priority":
         return refs.priorities.map((p) => ({ value: String(p.id), label: p.name }));
       case "category":

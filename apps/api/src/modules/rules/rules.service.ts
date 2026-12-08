@@ -10,6 +10,9 @@ import type {
 import {
   isActionCompatible,
   getActionByKey,
+  labelActionConflict,
+  opposingLabelRuleConflict,
+  timerActionConflict,
   ruleSignature,
   UNIQUE_ACTIVE_ACTIONS,
   type RuleSignatureInput,
@@ -299,6 +302,28 @@ export class RulesService {
     }
   }
 
+  private async assertNoLabelRuleConflict(rule: RuleSignatureInput, excludeId?: number): Promise<void> {
+    if (rule.actionKey !== "issue.add_label" && rule.actionKey !== "issue.remove_label") return;
+    const existing = await this.rules.find();
+    const conflict = existing.find(
+      (candidate) => candidate.id !== excludeId && candidate.isActive && labelActionConflict(rule, candidate),
+    );
+    if (conflict) {
+      throw new ConflictException("A label action already exists for the same status");
+    }
+  }
+
+  private async assertNoTimerActionConflict(rule: RuleSignatureInput, isActive: boolean, excludeId?: number): Promise<void> {
+    if (!isActive) return;
+    const existing = await this.rules.find({ where: { isActive: true } });
+    const conflict = existing.find(
+      (candidate) => candidate.id !== excludeId && timerActionConflict(rule, candidate),
+    );
+    if (conflict) {
+      throw new ConflictException("Only one timer action is allowed for the same event and status");
+    }
+  }
+
   private assertActionCompatible(
     triggerKey: string,
     templateKey: string | null | undefined,
@@ -330,7 +355,24 @@ export class RulesService {
       input.actionKey.trim(),
     );
     await this.assertUniqueActiveAction(input.actionKey.trim(), input.isActive ?? true);
+    await this.assertNoTimerActionConflict(
+      {
+        triggerKey: input.triggerKey,
+        templateKey: input.templateKey ?? null,
+        actionKey: input.actionKey,
+        actionConfig: input.actionConfig ?? {},
+        conditions: input.conditions ?? [],
+      },
+      input.isActive ?? true,
+    );
     await this.assertNotDuplicate({
+      triggerKey: input.triggerKey,
+      templateKey: input.templateKey ?? null,
+      actionKey: input.actionKey,
+      actionConfig: input.actionConfig ?? {},
+      conditions: input.conditions ?? [],
+    });
+    await this.assertNoLabelRuleConflict({
       triggerKey: input.triggerKey,
       templateKey: input.templateKey ?? null,
       actionKey: input.actionKey,
@@ -377,6 +419,17 @@ export class RulesService {
     // any newly selected trigger/template/action combination.
     if (identityChanged) this.assertActionCompatible(nextTriggerKey, nextTemplateKey, nextActionKey);
     await this.assertUniqueActiveAction(nextActionKey, input.isActive ?? existing.isActive, id);
+    await this.assertNoTimerActionConflict(
+      {
+        triggerKey: nextTriggerKey,
+        templateKey: nextTemplateKey,
+        actionKey: nextActionKey,
+        actionConfig: input.actionConfig ?? existing.actionConfig,
+        conditions: input.conditions !== undefined ? input.conditions : existing.conditions,
+      },
+      input.isActive ?? existing.isActive,
+      id,
+    );
     // A partial body must still be checked as the rule it WILL be — fall back
     // to the stored values exactly the way the assignments below do, and never
     // compare the rule against itself (a rename alone must not 409).
@@ -385,6 +438,16 @@ export class RulesService {
         triggerKey: input.triggerKey !== undefined ? input.triggerKey : existing.triggerKey,
         templateKey: input.templateKey !== undefined ? input.templateKey : existing.templateKey,
         actionKey: input.actionKey !== undefined ? input.actionKey : existing.actionKey,
+        actionConfig: input.actionConfig ?? existing.actionConfig,
+        conditions: input.conditions !== undefined ? input.conditions : existing.conditions,
+      },
+      id,
+    );
+    await this.assertNoLabelRuleConflict(
+      {
+        triggerKey: nextTriggerKey,
+        templateKey: nextTemplateKey,
+        actionKey: nextActionKey,
         actionConfig: input.actionConfig ?? existing.actionConfig,
         conditions: input.conditions !== undefined ? input.conditions : existing.conditions,
       },
@@ -412,6 +475,29 @@ export class RulesService {
   async toggle(id: number, isActive: boolean, actor: ActorInfo): Promise<RuleDto> {
     const existing = await this.rules.findOne({ where: { id } });
     if (!existing) throw new NotFoundException(`Rule ${id} not found`);
+    if (isActive) {
+      await this.assertNoTimerActionConflict(
+        {
+          triggerKey: existing.triggerKey,
+          templateKey: existing.templateKey,
+          actionKey: existing.actionKey,
+          actionConfig: existing.actionConfig,
+          conditions: existing.conditions,
+        },
+        true,
+        id,
+      );
+      await this.assertNoLabelRuleConflict(
+        {
+          triggerKey: existing.triggerKey,
+          templateKey: existing.templateKey,
+          actionKey: existing.actionKey,
+          actionConfig: existing.actionConfig,
+          conditions: existing.conditions,
+        },
+        id,
+      );
+    }
     await this.rules.update(id, { isActive });
     this.backfillMaLabels({ ...existing, isActive });
     await this.logRuleAction("rule.updated", id, existing.name, actor);

@@ -13,6 +13,10 @@ import {
   getFieldLabel,
   isActionCompatible,
   isDropdownFieldType,
+  opposingLabelRuleConflict,
+  ruleDestinationStatusIds,
+  timerActionConflict,
+  TIMER_ACTION_KEYS,
   type RuleDto,
   type RuleOperator,
 } from "@kanban/shared";
@@ -99,6 +103,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     Object.fromEntries(Object.entries(initialRule?.actionConfig ?? {}).map(([k, v]) => [k, String(v)])),
   );
   const [blockedActionKeys, setBlockedActionKeys] = useState<ReadonlySet<string>>(new Set());
+  const [existingRules, setExistingRules] = useState<RuleDto[]>([]);
 
   useEffect(() => {
     // Reference data is loaded lazily after a trigger/action or dropdown is used.
@@ -142,6 +147,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     fetchRules()
       .then((rules) => {
         if (cancelled) return;
+        setExistingRules(rules);
         const blocked = new Set(
           rules
             .filter((rule) => rule.isActive && rule.id !== initialRule?.id)
@@ -245,6 +251,28 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     if (key === actionKey) return;
     setActionKey(key);
     setActionConfig({});
+    if (key === "issue.add_label" || key === "issue.remove_label") {
+      const blocked = blockedLabelStatusIds();
+      setSlotValues((previous) => {
+        const next = { ...previous };
+        for (const slot of template?.slots ?? []) {
+          if (slot.field === "to_status" && blocked.has(next[slotKey(triggerKey, templateKey, slot.name)] ?? "")) {
+            delete next[slotKey(triggerKey, templateKey, slot.name)];
+          }
+        }
+        return next;
+      });
+    }
+  }
+
+  function blockedLabelStatusIds(): Set<string> {
+    const blocked = new Set<string>();
+    for (const rule of existingRules) {
+      if (!rule.isActive || rule.id === initialRule?.id) continue;
+      if (rule.actionKey !== "issue.add_label" && rule.actionKey !== "issue.remove_label") continue;
+      for (const statusId of ruleDestinationStatusIds(rule)) blocked.add(statusId);
+    }
+    return blocked;
   }
 
   // conditions always come from the values typed into the sentence (no advanced mode)
@@ -306,6 +334,7 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     }
     if (current === 1) {
       if (!action) return t("errAction");
+      if (hasTimerActionConflict()) return t("timerConflictError");
       if (action.status === "unsupported") return t("errUnsupported");
       if (action.configSchema) {
         for (const [key, schema] of Object.entries(action.configSchema)) {
@@ -323,6 +352,42 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
   }
 
   const builtConditions = buildConditions();
+
+  function hasTimerActionConflict(candidateActionKey = actionKey): boolean {
+    if (!candidateActionKey || !TIMER_ACTION_KEYS.has(candidateActionKey)) return false;
+    const candidate = {
+      triggerKey: triggerKey ?? "",
+      templateKey,
+      actionKey: candidateActionKey,
+      actionConfig,
+      conditions: builtConditions,
+    };
+    return existingRules.some(
+      (rule) => rule.isActive && rule.id !== initialRule?.id && timerActionConflict(candidate, rule),
+    );
+  }
+
+  const blockedTimerActionKeys = new Set<string>();
+  for (const timerActionKey of TIMER_ACTION_KEYS) {
+    if (hasTimerActionConflict(timerActionKey)) blockedTimerActionKeys.add(timerActionKey);
+  }
+
+  const blockedLabelIds = new Set<string>();
+  if (actionKey === "issue.add_label" || actionKey === "issue.remove_label") {
+    const candidate = {
+      triggerKey: triggerKey ?? "",
+      templateKey,
+      actionKey,
+      actionConfig,
+      conditions: builtConditions,
+    };
+    for (const rule of existingRules) {
+      if (!rule.isActive || rule.id === initialRule?.id) continue;
+      if (!opposingLabelRuleConflict(candidate, rule)) continue;
+      const label = String(rule.actionConfig?.label ?? "").trim();
+      if (label) blockedLabelIds.add(label);
+    }
+  }
 
   /**
    * What we are about to save, stamped against the stored rules. Everything
@@ -431,7 +496,9 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
       // read, e.g. no automation.view) — say it in Thai instead of server text
       notify(
         isApiError(err, 409)
-          ? t("duplicateError")
+          ? (err.message.includes("label action") || err.message.includes("same label")
+            ? t("labelConflictError")
+            : t("duplicateError"))
           : err instanceof Error
             ? err.message
             : t("saveError"),
@@ -491,6 +558,9 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
             templateKey={templateKey}
             slotValues={slotValues}
             refs={refs}
+            blockedStatusIds={actionKey === "issue.add_label" || actionKey === "issue.remove_label"
+              ? blockedLabelStatusIds()
+              : new Set<string>()}
             onTriggerChange={handleTriggerChange}
             onSlotChange={(slot, value) => setSlotValues((prev) => ({ ...prev, [slot]: value }))}
             onNeedReference={ensureReference}
@@ -504,7 +574,12 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
             actionKey={actionKey}
             actionConfig={actionConfig}
             refs={refs}
-            blockedActionKeys={blockedActionKeys}
+            blockedActionKeys={new Set([
+              ...blockedActionKeys,
+              ...blockedTimerActionKeys,
+            ])}
+            blockedLabelIds={blockedLabelIds}
+            preserveSelectedAction={Boolean(initialRule)}
             onActionChange={handleActionChange}
             onConfigChange={(key, value) => setActionConfig((prev) => ({ ...prev, [key]: value }))}
             onNeedReference={ensureReference}

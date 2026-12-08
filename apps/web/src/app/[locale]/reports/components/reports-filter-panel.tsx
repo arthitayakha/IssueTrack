@@ -14,6 +14,8 @@ import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import AutorenewIcon from "@mui/icons-material/Autorenew";
 import ScheduleIcon from "@mui/icons-material/Schedule";
+import EventBusyIcon from "@mui/icons-material/EventBusy";
+import BlockIcon from "@mui/icons-material/Block";
 import TaskIcon from "@mui/icons-material/Task";
 import BugReportIcon from "@mui/icons-material/BugReport";
 import DescriptionIcon from "@mui/icons-material/Description";
@@ -23,6 +25,7 @@ import type { IssueTaskType } from "@kanban/shared";
 import {
   activeFilterCount,
   buildCompanyRows,
+  withExpiredContractRows,
   EMPTY_FILTERS,
   DEFAULT_SORT,
   fetchReportFilterCounts,
@@ -30,7 +33,7 @@ import {
 } from "@/lib/reports-api";
 
 import type {
-  ContractKind,
+  ReportKind,
   FilterOptions,
   ReportFilters,
   ReportView,
@@ -179,7 +182,7 @@ export function ReportsFilterPanel({
     });
   };
 
-  const toggleKind = (value: ContractKind) => {
+  const toggleKind = (value: ReportKind) => {
     const current = filters.kinds;
     onFiltersChange({
       ...filters,
@@ -209,7 +212,10 @@ export function ReportsFilterPanel({
           appIds: key === "app" ? [] : filters.appIds,
           kinds: key === "kind" ? [] : filters.kinds,
         };
-        const rows = buildCompanyRows(options.appContracts, clear, DEFAULT_SORT.company);
+        const rows = withExpiredContractRows(
+          buildCompanyRows(options.appContracts, clear, DEFAULT_SORT.company),
+          new Map(),
+        );
         const count = (field: "companyId" | "appId" | "kind", id: string | number) =>
           rows.filter((row) => String(row[field] ?? "") === String(id)).length;
         if (key === "company") {
@@ -229,7 +235,12 @@ export function ReportsFilterPanel({
         } else if (key === "kind") {
           setReportCounts((prev) => ({
             ...prev,
-            [keyWithView]: { renew: count("kind", "renew"), buy: count("kind", "buy") },
+            [keyWithView]: {
+              renew: count("kind", "renew"),
+              buy: count("kind", "buy"),
+              expired: count("kind", "expired"),
+              cancelled: count("kind", "cancelled"),
+            },
           }));
         }
         return;
@@ -341,6 +352,22 @@ export function ReportsFilterPanel({
       onToggle: () => toggleKind("buy"),
       count: cnt("kind", "buy"),
       start: <ScheduleIcon sx={{ fontSize: 16, flexShrink: 0, color: "primary.main" }} />,
+    },
+    {
+      id: "expired",
+      label: t("filters.expiredPeriod"),
+      checked: filters.kinds.includes("expired"),
+      onToggle: () => toggleKind("expired"),
+      count: cnt("kind", "expired"),
+      start: <EventBusyIcon sx={{ fontSize: 16, flexShrink: 0, color: "error.main" }} />,
+    },
+    {
+      id: "cancelled",
+      label: t("filters.cancelledContract"),
+      checked: filters.kinds.includes("cancelled"),
+      onToggle: () => toggleKind("cancelled"),
+      count: cnt("kind", "cancelled"),
+      start: <BlockIcon sx={{ fontSize: 16, flexShrink: 0, color: "text.secondary" }} />,
     },
   ];
 

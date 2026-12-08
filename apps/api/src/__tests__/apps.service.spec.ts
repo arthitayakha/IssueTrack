@@ -588,6 +588,24 @@ describe("AppsService.removePeriod — undo deletes ONE period, never the pair",
 
     expect(state.rows.map((r) => r.id)).toEqual([11]);
   });
+
+  it("history returns NEWEST first — the row the undo button targets is undoable", async () => {
+    const { service } = makeService({
+      apps: [POS],
+      rows: [
+        row({ id: 11, companyId: 1, ...period }),
+        row({ id: 13, companyId: 1, ...period }),
+        row({ id: 12, companyId: 2, ...period }), // คู่อื่น — ต้องไม่ปน
+      ],
+    });
+
+    const history = await service.findSystemHistory(7, 1, 1, 5);
+
+    // `companyLinks()` sort ascending — ถ้าไม่ re-sort ที่นี่ แถวแรกจะเป็น id 11
+    // (เก่าสุด) แล้วปุ่ม "ยกเลิกรายการ" ในแท็บประวัติจะส่ง id ผิด → 400 เสมอ
+    expect(history.data.map((r) => r.recordId)).toEqual([13, 11]);
+    expect(history.total).toBe(2);
+  });
 });
 
 describe("AppsService.renewRecord — appends the next period, never rewrites", () => {
@@ -1525,8 +1543,8 @@ describe("AppsService.cancelContract / restoreContract — ยกเลิกท
     const { service, state } = makeService({
       apps: [POS],
       rows: [
-        row({ id: 10, appId: 7, companyId: 1 }),
-        row({ id: 11, appId: 7, companyId: 1 }),
+        row({ id: 10, appId: 7, companyId: 1, expiresAt: "2026-01-01" }),
+        row({ id: 11, appId: 7, companyId: 1, expiresAt: "2026-01-01" }),
         row({ id: 12, appId: 7, companyId: 2 }),
         row({ id: 13, appId: 11, companyId: 1 }),
       ],
@@ -1539,6 +1557,16 @@ describe("AppsService.cancelContract / restoreContract — ยกเลิกท
     expect(state.rows[2].cancelledAt).toBeNull();
     expect(state.rows[3].cancelledAt).toBeNull();
     expect(payload.companies[0].cancelledAt).toEqual(expect.any(String));
+  });
+
+  it("rejects cancellation while the current contract is still active", async () => {
+    const { service, state } = makeService({
+      apps: [POS],
+      rows: [row({ id: 10, appId: 7, companyId: 1, expiresAt: "2099-01-01" })],
+    });
+
+    await expect(service.cancelContract(7, 10)).rejects.toThrow(BadRequestException);
+    expect(state.rows[0].cancelledAt).toBeNull();
   });
 
   it("restore clears every row of the pair and keeps the old latches (no double bell)", async () => {

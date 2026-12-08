@@ -87,15 +87,6 @@ export class RolesService {
       throw new BadRequestException("Cannot deactivate admin role");
     }
 
-    if (!isActive) {
-      const userCount = await this.users.count({ where: { roleId: id } });
-      if (userCount > 0) {
-        throw new BadRequestException(
-          `Cannot deactivate role "${role.name}" because it has ${userCount} user(s) assigned`,
-        );
-      }
-    }
-
     role.isActive = isActive;
     await this.roles.save(role);
     return { id: role.id, name: role.name, isActive: role.isActive };

@@ -136,6 +136,7 @@ export async function fetchApps(page = 1, limit = 100): Promise<PaginatedRespons
 
 export interface SystemsQuery {
   search?: string;
+  appIds?: number[];
   companyIds?: number[];
   expiry?: string[];
   /** Deep-link: return the page containing this app×company pair. */
@@ -155,6 +156,7 @@ export async function fetchSystemsApps(
   const params = new URLSearchParams({ page: String(page), limit: String(limit) });
   const search = query.search?.trim();
   if (search) params.set("search", search);
+  if (query.appIds && query.appIds.length > 0) params.set("appIds", query.appIds.join(","));
   if (query.companyIds && query.companyIds.length > 0) params.set("companyIds", query.companyIds.join(","));
   if (query.expiry && query.expiry.length > 0) params.set("expiry", query.expiry.join(","));
   if (query.focusAppId) params.set("focusAppId", String(query.focusAppId));

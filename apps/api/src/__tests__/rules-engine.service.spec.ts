@@ -648,7 +648,7 @@ describe("RulesEngineService.taskTypeGateStatuses — the type-before-move gate"
     expect([...(await engine.taskTypeGateStatuses())]).toEqual([1]);
   });
 
-  it("skips a rule whose status is missing or garbage instead of gating everything", async () => {
+  it("treats a rule with no usable status as a GLOBAL gate (all columns), not as 'no rule'", async () => {
     const { engine, rules } = makeEngine();
     rules.find.mockResolvedValue([
       rule({ actionKey: "issue.require_task_type", actionConfig: {} }),
@@ -660,7 +660,9 @@ describe("RulesEngineService.taskTypeGateStatuses — the type-before-move gate"
       rule({ id: 3, actionKey: "issue.require_task_type", actionConfig: { status: 0 } }),
     ]);
 
+    // no specific status id to name, but the rule IS active → gate everywhere
     expect((await engine.taskTypeGateStatuses()).size).toBe(0);
+    expect(await engine.taskTypeRequiredAll()).toBe(true);
   });
 
   it("fails open when the lookup breaks, so a hiccup never freezes the cards", async () => {
@@ -668,6 +670,17 @@ describe("RulesEngineService.taskTypeGateStatuses — the type-before-move gate"
     rules.find.mockRejectedValue(new Error("connection lost"));
 
     expect((await engine.taskTypeGateStatuses()).size).toBe(0);
+    expect(await engine.taskTypeRequiredAll()).toBe(false);
+  });
+
+  it("returns no global gate when the active rule names a specific status", async () => {
+    const { engine, rules } = makeEngine();
+    rules.find.mockResolvedValue([
+      rule({ actionKey: "issue.require_task_type", actionConfig: { status: 1 } }),
+    ]);
+
+    expect(await engine.taskTypeRequiredAll()).toBe(false);
+    expect([...(await engine.taskTypeGateStatuses())]).toEqual([1]);
   });
 });
 
@@ -888,7 +901,7 @@ describe("RulesEngineService.statusGates — the taskType set (field lock)", () 
     expect([...gates.taskType]).toEqual([4]);
   });
 
-  it("skips a rule whose status is missing or garbage instead of gating everything", async () => {
+  it("marks a status-less rule as GLOBAL (every column gated) instead of skipping it", async () => {
     const { engine, rules } = makeEngine();
     rules.find.mockResolvedValue([
       rule({ actionKey: "issue.require_task_type", actionConfig: {} }),
@@ -902,6 +915,7 @@ describe("RulesEngineService.statusGates — the taskType set (field lock)", () 
     const gates = await engine.statusGates([1]);
 
     expect(gates.taskType.size).toBe(0);
+    expect(gates.taskTypeGlobal).toBe(true);
   });
 
   it("leaves the set empty while no rule is active (fail open for canEditTaskType)", async () => {
@@ -1011,6 +1025,7 @@ describe("RulesEngineService.runAction — rule-driven notifications", () => {
       statusId: 4,
       statusChangedAt: expect.any(Date),
       staleNotifiedAt: null,
+      timeEntryUnlocked: false,
     });
     expect(notifications.notifyStatusChange).toHaveBeenCalledWith(
       expect.objectContaining({

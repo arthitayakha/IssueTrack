@@ -45,12 +45,22 @@ export interface StatusGates {
   locked: Set<number>;
   /**
    * statuses an active `issue.require_task_type` rule names (its
-   * `actionConfig.status`) — **every** one of them, never filtered by the
-   * `statusIds` asked for: an empty set must keep meaning "no rule active"
-   * so `canEditTaskType` can fail open, while a rule naming ANOTHER status
-   * must still read as "a rule exists" (and therefore locks the field).
+   * `actionConfig.status` or step ①'s status condition) — **every** one of
+   * them, never filtered by the `statusIds` asked for: an empty set must keep
+   * meaning "no rule active" so `canEditTaskType` can fail open, while a rule
+   * naming ANOTHER status must still read as "a rule exists" (and therefore
+   * locks the field).
    */
   taskType: Set<number>;
+  /**
+   * true while an active `issue.require_task_type` rule names NO status at all
+   * (e.g. the `moved_any` rule the wizard creates): "no column selected" means
+   * EVERY column — an untyped card cannot leave whichever status it sits in,
+   * and the ประเภทงาน field stays editable everywhere so it can be filled in.
+   * `false` while no rule is active / only status-specific rules exist, so the
+   * empty `taskType` set can still mean "no rule" and fail open.
+   */
+  taskTypeGlobal: boolean;
 }
 
 /**
@@ -160,6 +170,7 @@ export class RulesEngineService {
       resolution: new Set<number>(),
       locked: new Set<number>(),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     };
     const candidates = [...new Set(statusIds.filter((id): id is number => id != null))];
     if (candidates.length === 0) return gates;
@@ -180,6 +191,7 @@ export class RulesEngineService {
       if (rule.actionKey === "issue.require_task_type") {
         const gateId = this.taskTypeGateStatus(rule);
         if (gateId != null) gates.taskType.add(gateId);
+        else gates.taskTypeGlobal = true; // no status named = gate every column
         continue;
       }
       const target = buckets[rule.actionKey];
@@ -199,6 +211,70 @@ export class RulesEngineService {
       }
     }
     return gates;
+  }
+
+  /** Whether an active allow-time-entry rule requires actual time before entering Completed. */
+  async requiresActualTimeBeforeLeaving(statusId: number | null, targetStatusId: number | null): Promise<boolean> {
+    if (statusId == null || targetStatusId !== DONE_STATUS_ID) return false;
+    try {
+      const rules = await this.rules.find({
+        where: { actionKey: "issue.allow_time_entry", isActive: true },
+      });
+      return rules.some((rule) => {
+      if (rule.actionKey !== "issue.allow_time_entry") return false;
+      const conditions = (rule.conditions ?? []).filter((condition) =>
+        condition.field === "to_status" || condition.field === "from_status" || condition.field === "status",
+      );
+      return conditions.length === 0 || conditions.every((condition) =>
+        this.compare(condition.operator as RuleOperator, condition.value, statusId),
+      );
+      });
+    } catch (err) {
+      this.logger.error(`actual-time gate lookup failed: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  /** Status ids exposed to the board's move preview for the same rule. */
+  async actualTimeRequiredStatusIds(): Promise<number[]> {
+    try {
+      const rules = await this.rules.find({
+        where: { actionKey: "issue.allow_time_entry", isActive: true },
+      });
+      const ids = new Set<number>();
+      for (const rule of rules) {
+      if (rule.actionKey !== "issue.allow_time_entry") continue;
+      for (const condition of rule.conditions ?? []) {
+        if (condition.field !== "to_status" && condition.field !== "from_status" && condition.field !== "status") continue;
+        if (condition.operator !== "=" && condition.operator !== "in") continue;
+        for (const raw of condition.operator === "in" ? String(condition.value).split(",") : [condition.value]) {
+          const id = Number(raw);
+          if (Number.isInteger(id) && id > 0) ids.add(id);
+        }
+      }
+      }
+      return [...ids];
+    } catch (err) {
+      this.logger.error(`actual-time policy lookup failed: ${(err as Error).message}`);
+      return [];
+    }
+  }
+
+  async actualTimeRequiredAll(): Promise<boolean> {
+    try {
+      const rules = await this.rules.find({
+        where: { actionKey: "issue.allow_time_entry", isActive: true },
+      });
+      return rules.some((rule) => {
+      if (rule.actionKey !== "issue.allow_time_entry") return false;
+      return !(rule.conditions ?? []).some((condition) =>
+        condition.field === "to_status" || condition.field === "from_status" || condition.field === "status",
+      );
+      });
+    } catch (err) {
+      this.logger.error(`actual-time global policy lookup failed: ${(err as Error).message}`);
+      return false;
+    }
   }
 
   /** Statuses an active "start timer" rule would time (see `statusGates`). */
@@ -575,30 +651,59 @@ export class RulesEngineService {
 
   /**
    * Which statuses an active `issue.require_task_type` rule gates — the
-   * `actionConfig.status` of every such rule, read fresh like
-   * `isStepOnlyMoveActive()` (pause/edit applies on the next drag). A card
-   * sitting in one of these statuses whose `task_type` is still NULL cannot
-   * leave it (`IssuesService.move()` refuses before writing); the board gets
-   * the same set through move-policy so its drop preview agrees. A rule with
-   * a missing/garbage status is skipped and an unreadable rules table returns
-   * an empty set — fail open, the same stance as the step-only lookup: a
-   * hiccup must never wedge every card in place.
+   * status named in step ① or `actionConfig.status` of every such rule, read
+   * fresh like `isStepOnlyMoveActive()` (pause/edit applies on the next drag).
+   * A card sitting in one of these statuses whose `task_type` is still NULL
+   * cannot leave it (`IssuesService.move()` refuses before writing); the board
+   * gets the same set through move-policy so its drop preview agrees.
+   *
+   * A rule that names NO status is NOT skipped: it means "every status" and is
+   * reported separately by `taskTypeRequiredAll()` (the wizard's `moved_any`
+   * rule has no status slot, and the user's ruling is that such a rule still
+   * blocks untyped cards everywhere). Only a read error fails open — an empty
+   * set here must keep meaning "no rule / no gated status" so nothing wedges
+   * the board on a DB hiccup.
    */
   async taskTypeGateStatuses(): Promise<Set<number>> {
+    const { gated } = await this.taskTypeGateState();
+    return gated;
+  }
+
+  /**
+   * Is an active `issue.require_task_type` rule a GLOBAL gate — one that names
+   * no status at all (no status condition and no `actionConfig.status`)?
+   * "No column selected" means EVERY column: while it is on, an untyped card
+   * cannot be dragged out of any status, and the ประเภทงาน field is editable
+   * anywhere so the user can fix it in place. Pausing the rule (or having no
+   * rule at all) frees the board again. Fail open when the lookup throws.
+   */
+  async taskTypeRequiredAll(): Promise<boolean> {
+    const { global } = await this.taskTypeGateState();
+    return global;
+  }
+
+  /**
+   * One reader behind both `taskTypeGateStatuses()` and
+   * `taskTypeRequiredAll()` so the move guard, the field lock and move-policy
+   * can never disagree about what an active rule means.
+   */
+  private async taskTypeGateState(): Promise<{ gated: Set<number>; global: boolean }> {
     try {
       const rules = await this.rules.find({
         where: { actionKey: "issue.require_task_type", isActive: true },
       });
       const gated = new Set<number>();
+      let global = false;
       for (const rule of rules) {
         const gateId = this.taskTypeGateStatus(rule);
         if (gateId != null) gated.add(gateId);
+        else global = true;
       }
-      return gated;
+      return { gated, global };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`task-type gate lookup failed: ${message}`);
-      return new Set();
+      return { gated: new Set<number>(), global: false };
     }
   }
 
@@ -863,8 +968,19 @@ export class RulesEngineService {
         const issue = await this.issues.findOne({ where: { id: issueId }, relations: ["category"] });
         if (!issue) return { applied: false, reason: `issue ${issueId} not found` };
         const statusChanged = issue.statusId !== statusId;
+        if (
+          statusChanged &&
+          (issue.actualFixDuration == null || issue.actualFixDuration <= 0) &&
+          (await this.requiresActualTimeBeforeLeaving(issue.statusId, statusId))
+        ) {
+          return {
+            applied: false,
+            reason: "actual time is required before leaving the current status",
+          };
+        }
         await this.issues.update(issueId, {
           statusId,
+          ...(statusChanged ? { timeEntryUnlocked: false } : {}),
           // landing in a *new* status restarts the "sitting" clock — the same
           // stamp a manual drag writes; a no-op move leaves the clock alone
           ...(statusChanged

@@ -314,6 +314,7 @@ export class AppsService {
     scope: {
       contract?: ViewerScope;
       search?: string;
+      appIds?: number[];
       companyIds?: number[];
       expiry?: string[];
       focusAppId?: number;
@@ -348,6 +349,7 @@ export class AppsService {
     }
 
     const search = (scope.search ?? "").trim().toLowerCase();
+    const appIds = new Set((scope.appIds ?? []).filter((n) => Number.isInteger(n) && n > 0));
     const companyIds = new Set((scope.companyIds ?? []).filter((n) => Number.isInteger(n) && n > 0));
     const expirySet = new Set((scope.expiry ?? []).filter(Boolean));
 
@@ -414,6 +416,7 @@ export class AppsService {
         app.name.toLowerCase().includes(search) ||
         (link.name ?? "").toLowerCase().includes(search);
       if (!matchesSearch) return false;
+      if (appIds.size > 0 && !appIds.has(app.id)) return false;
       if (companyIds.size > 0 && !companyIds.has(link.id)) return false;
       if (!matchesExpiry(link.expiryStatus)) return false;
       return true;
@@ -527,7 +530,14 @@ export class AppsService {
     );
 
     return {
-      data: this.companyLinks(pageLinks, new Map([[companyId, companyName]])),
+      // `companyLinks()` เรียงตาม `recordId` น้อย→มาก (สัญญาของ `toResponse`
+      // กับหน้าอื่น ๆ) — แต่ history ต้องการ **ใหม่สุดก่อน** เพราะ UI ใช้
+      // `index === 0` เป็นปุ่ม "ยกเลิกรายการ" (`removePeriod` บังคับ LIFO)
+      // ถ้าปล่อยลำดับเดิม ปุ่มจะส่ง recordId ของแถวเก่าสุด → 400
+      // "Only the newest period can be undone"
+      data: this.companyLinks(pageLinks, new Map([[companyId, companyName]])).sort(
+        (a, b) => b.recordId - a.recordId,
+      ),
       total,
       page: currentPage,
       limit: safeLimit,
@@ -692,6 +702,7 @@ export class AppsService {
     if (!app) {
       throw new NotFoundException(`App with id ${appId} not found`);
     }
+    await this.assertActiveApp(appId);
     const companyId = await this.resolveCompanyId(data.companyId);
     const startedAt = this.requireDate(data.startedAt, "startedAt");
     const expiresAt = this.requireDate(data.expiresAt, "expiresAt");
@@ -886,6 +897,14 @@ export class AppsService {
       where: { appId, companyId: row.companyId },
       order: { id: "ASC" },
     });
+    const activePair = pair.filter((link) => link.cancelledAt == null);
+    const current = activePair[activePair.length - 1];
+    if (current) {
+      const expiresAt = current.expiresAt ? new Date(current.expiresAt).getTime() : NaN;
+      if (!Number.isFinite(expiresAt) || expiresAt > Date.now()) {
+        throw new BadRequestException("Contract cannot be cancelled before it expires");
+      }
+    }
     const cancelledAt = new Date();
     for (const link of pair) {
       if (link.cancelledAt == null) {
@@ -925,6 +944,7 @@ export class AppsService {
     if (!app) {
       throw new NotFoundException(`App with id ${appId} not found`);
     }
+    await this.assertActiveApp(appId);
     const source = await this.appCompanies.findOne({ where: { id: recordId } });
     if (!source || source.appId !== appId) {
       throw new NotFoundException(`Record with id ${recordId} not found`);
@@ -1010,6 +1030,7 @@ export class AppsService {
     if (!app) {
       throw new NotFoundException(`App with id ${appId} not found`);
     }
+    await this.assertActiveApp(appId);
     const source = await this.appCompanies.findOne({ where: { id: recordId } });
     if (!source || source.appId !== appId) {
       throw new NotFoundException(`Record with id ${recordId} not found`);
@@ -1126,6 +1147,9 @@ export class AppsService {
     if (!company) {
       throw new BadRequestException("Company does not exist");
     }
+    if (!company.isVisible) {
+      throw new BadRequestException("Company is inactive");
+    }
     return id;
   }
 
@@ -1139,6 +1163,19 @@ export class AppsService {
     app.isVisible = isActive;
     const { links, companyName } = await this.loadLinks([id]);
     return this.toResponse(app, links, companyName);
+  }
+
+  /** New issue/contract references may only target visible master data. */
+  async assertActiveApp(id: number): Promise<void> {
+    const app = await this.apps.findOne({ where: { id } });
+    if (!app) throw new BadRequestException(`App ${id} does not exist`);
+    if (!app.isVisible) throw new BadRequestException(`App ${id} is inactive`);
+  }
+
+  async assertActiveCompany(id: number): Promise<void> {
+    const company = await this.companies.findOne({ where: { id } });
+    if (!company) throw new BadRequestException(`Company ${id} does not exist`);
+    if (!company.isVisible) throw new BadRequestException(`Company ${id} is inactive`);
   }
 
   /**

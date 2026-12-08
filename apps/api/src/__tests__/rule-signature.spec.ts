@@ -1,4 +1,4 @@
-import { ruleSignature, type RuleSignatureInput } from "@kanban/shared";
+import { labelActionConflict, opposingLabelRuleConflict, ruleSignature, type RuleSignatureInput } from "@kanban/shared";
 
 /**
  * `ruleSignature` is the single definition of "the same rule": RulesService
@@ -104,5 +104,107 @@ describe("ruleSignature", () => {
       ],
     };
     expect(ruleSignature(one)).not.toBe(ruleSignature(two));
+  });
+});
+
+describe("opposingLabelRuleConflict", () => {
+  const base: RuleSignatureInput = {
+    triggerKey: "issue.moved",
+    templateKey: "moved_to",
+    actionKey: "issue.add_label",
+    actionConfig: { label: "7" },
+    conditions: [{ field: "to_status", operator: "=", value: "4" }],
+  };
+
+  it("rejects adding and removing the same label in the same status", () => {
+    expect(
+      opposingLabelRuleConflict(base, {
+        ...base,
+        actionKey: "issue.remove_label",
+      }),
+    ).toBe(true);
+  });
+
+  it("blocks the same label in the same status across different events", () => {
+    expect(
+      opposingLabelRuleConflict(base, {
+        ...base,
+        triggerKey: "issue.created",
+        templateKey: "created_any",
+        actionKey: "issue.remove_label",
+      }),
+    ).toBe(true);
+  });
+
+  it("allows the same label in another status or a different label", () => {
+    expect(
+      opposingLabelRuleConflict(base, {
+        ...base,
+        actionKey: "issue.remove_label",
+        conditions: [{ field: "to_status", operator: "=", value: "5" }],
+      }),
+    ).toBe(false);
+    expect(
+      opposingLabelRuleConflict(base, {
+        ...base,
+        actionKey: "issue.remove_label",
+        actionConfig: { label: "8" },
+      }),
+    ).toBe(false);
+  });
+
+  it("treats a rule without a status condition as applying to every status", () => {
+    expect(
+      opposingLabelRuleConflict(
+        { ...base, conditions: [] },
+        { ...base, actionKey: "issue.remove_label" },
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("labelActionConflict", () => {
+  const base: RuleSignatureInput = {
+    triggerKey: "issue.moved",
+    templateKey: "moved_to",
+    actionKey: "issue.add_label",
+    actionConfig: { label: "7" },
+    conditions: [{ field: "to_status", operator: "=", value: "4" }],
+  };
+
+  it("blocks repeating the same label action in the same status", () => {
+    expect(labelActionConflict(base, { ...base, actionConfig: { label: "8" } })).toBe(true);
+  });
+
+  it("allows repeating a label action in another status", () => {
+    expect(
+      labelActionConflict(base, {
+        ...base,
+        actionConfig: { label: "8" },
+        conditions: [{ field: "to_status", operator: "=", value: "5" }],
+      }),
+    ).toBe(false);
+  });
+
+  it("allows label actions from different triggers even when one is global", () => {
+    expect(
+      labelActionConflict(base, {
+        ...base,
+        triggerKey: "ma.depleted",
+        templateKey: "ma_depleted",
+        conditions: [],
+        actionConfig: { label: "8" },
+      }),
+    ).toBe(false);
+  });
+
+  it("still blocks same-trigger label actions when their status scopes overlap", () => {
+    expect(
+      labelActionConflict(base, {
+        ...base,
+        actionConfig: { label: "8" },
+        conditions: [],
+      }),
+    ).toBe(true);
   });
 });

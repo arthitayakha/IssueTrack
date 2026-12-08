@@ -699,6 +699,11 @@ export async function fetchStatuses(
 export async function fetchMovePolicy(): Promise<{
   stepOnly: boolean;
   requireTaskTypeStatusIds: number[];
+  /** an active require_task_type rule with no status = all columns are gated */
+  taskTypeRequiredAll: boolean;
+  /** statuses where an active actual-time rule requires a value before leaving */
+  actualTimeRequiredStatusIds: number[];
+  actualTimeRequiredAll: boolean;
   customerDeleteStatusIds: number[];
   customerEditStatusIds: number[];
   unlockAvailable: boolean;
@@ -708,6 +713,9 @@ export async function fetchMovePolicy(): Promise<{
   return apiFetch<{
     stepOnly: boolean;
     requireTaskTypeStatusIds: number[];
+    taskTypeRequiredAll: boolean;
+    actualTimeRequiredStatusIds: number[];
+    actualTimeRequiredAll: boolean;
     customerDeleteStatusIds: number[];
     customerEditStatusIds: number[];
     unlockAvailable: boolean;

@@ -33,6 +33,7 @@ export class SystemsController {
       page?: string;
       limit?: string;
       search?: string;
+      appIds?: string;
       companyIds?: string;
       expiry?: string;
       /** Deep-link: bring the page containing this app×company pair. */
@@ -41,6 +42,10 @@ export class SystemsController {
     },
   ) {
     const companyIds = (query.companyIds ?? "")
+      .split(",")
+      .map((v) => Number.parseInt(v.trim(), 10))
+      .filter((v) => Number.isInteger(v) && v > 0);
+    const appIds = (query.appIds ?? "")
       .split(",")
       .map((v) => Number.parseInt(v.trim(), 10))
       .filter((v) => Number.isInteger(v) && v > 0);
@@ -53,6 +58,7 @@ export class SystemsController {
     return this.apps.findSystemRows(normalizePagination(query), {
       contract: viewerScope(user, "own"),
       search: (query.search ?? "").trim(),
+      appIds,
       companyIds,
       expiry,
       focusAppId: Number.isInteger(focusAppId) && focusAppId > 0 ? focusAppId : undefined,

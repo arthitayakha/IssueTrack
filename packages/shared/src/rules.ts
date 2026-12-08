@@ -216,13 +216,10 @@ export const RULE_TRIGGERS: RuleTriggerDef[] = [
     label: { th: "การ์ดถูกลาก", en: "Card moved" },
     fields: [
       { key: "to_status", type: "status", contextKey: "toStatusId" },
-      // leaving a status — powers "stop the timer when the card leaves a status"
-      { key: "from_status", type: "status", contextKey: "fromStatusId" },
       { key: "actor_role", type: "role", contextKey: "actorRole" },
     ],
     templates: [
       { key: "moved_to", text: { th: "เมื่อการ์ดถูกลากไปยัง {status}", en: "When a card is moved to {status}" }, slots: [{ name: "status", field: "to_status", type: "status" }] },
-      { key: "moved_from", text: { th: "เมื่อการ์ดถูกลากออกจาก {status}", en: "When a card is moved away from {status}" }, slots: [{ name: "status", field: "from_status", type: "status" }] },
       // slot-less so the "one step at a time" guard can be phrased as a plain
       // "whenever a card is moved" rule instead of naming a status
       { key: "moved_any", text: { th: "เมื่อมีการย้ายการ์ด", en: "When a card is moved" }, slots: [] },
@@ -729,7 +726,6 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
   priority_changed_to: new Set([
     "issue.add_label",
     "issue.remove_label",
-    "issue.comment",
     "issue.move_status",
     "issue.assign",
   ]),
@@ -737,9 +733,8 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
     "issue.assign",
     "issue.add_label",
     "issue.remove_label",
-    "issue.comment",
   ]),
-  timer_started: new Set(["issue.add_label", "issue.comment"]),
+  timer_started: new Set(["issue.add_label"]),
   timer_stopped: new Set(["issue.add_label", "issue.remove_label"]),
   ma_depleted_any: new Set(["issue.add_label"]),
   ma_expired_any: new Set(["issue.add_label"]),
@@ -756,24 +751,9 @@ export const RULE_TEMPLATE_ACTIONS: Record<string, ReadonlySet<string>> = {
     "issue.allow_time_entry",
     "issue.comment",
   ]),
-  moved_from: new Set([
-    "issue.require_task_type",
-    "issue.open_analysis",
-    "issue.open_resolution",
-    "issue.add_label",
-    "issue.remove_label",
-    "work_session.start",
-    "work_session.stop",
-    "work_session.reset",
-    "issue.allow_time_entry",
-    "issue.comment",
-  ]),
   moved_any: new Set([
-    "issue.add_label",
-    "issue.remove_label",
     "issue.comment",
     "issue.move_step_only",
-    "issue.require_task_type",
   ]),
   assigned_to: new Set(["issue.add_label", "issue.remove_label", "issue.comment"]),
 };
@@ -1057,6 +1037,93 @@ export interface RuleSignatureInput {
   actionKey: string;
   actionConfig?: Record<string, unknown> | null;
   conditions?: Array<{ field?: string; operator?: string; value?: unknown }> | null;
+}
+
+/**
+ * Returns the destination statuses selected by a rule sentence. Label add/remove
+ * conflicts are scoped to overlapping destinations, regardless of event type.
+ */
+export function ruleDestinationStatusIds(rule: Pick<RuleSignatureInput, "conditions">): Set<string> {
+  const ids = new Set<string>();
+  for (const condition of rule.conditions ?? []) {
+    if (condition.field !== "to_status") continue;
+    if (condition.operator !== "=" && condition.operator !== "in") continue;
+    for (const value of String(condition.value ?? "").split(",")) {
+      const normalized = value.trim();
+      if (normalized) ids.add(normalized);
+    }
+  }
+  return ids;
+}
+
+/** Timer mutations are mutually exclusive for the same event and status. */
+export const TIMER_ACTION_KEYS = new Set([
+  "work_session.start",
+  "work_session.stop",
+  "work_session.reset",
+]);
+
+function ruleStatusIds(rule: Pick<RuleSignatureInput, "conditions" | "actionConfig">): Set<string> {
+  const ids = new Set<string>();
+  for (const condition of rule.conditions ?? []) {
+    if (!["status", "to_status", "from_status"].includes(condition.field ?? "")) continue;
+    if (condition.operator !== "=" && condition.operator !== "in") continue;
+    for (const value of String(condition.value ?? "").split(",")) {
+      const normalized = value.trim();
+      if (normalized) ids.add(normalized);
+    }
+  }
+  const configured = String(rule.actionConfig?.status ?? "").trim();
+  if (configured) ids.add(configured);
+  return ids;
+}
+
+/** Same timer action family + event + overlapping status = conflict. */
+export function timerActionConflict(a: RuleSignatureInput, b: RuleSignatureInput): boolean {
+  if (!TIMER_ACTION_KEYS.has(a.actionKey) || !TIMER_ACTION_KEYS.has(b.actionKey)) return false;
+  if (a.triggerKey !== b.triggerKey) return false;
+  const aStatuses = ruleStatusIds(a);
+  const bStatuses = ruleStatusIds(b);
+  if (aStatuses.size === 0 || bStatuses.size === 0) return true;
+  for (const statusId of aStatuses) if (bStatuses.has(statusId)) return true;
+  return false;
+}
+
+/** Whether two active rules add/remove the same label for the same destination. */
+export function opposingLabelRuleConflict(a: RuleSignatureInput, b: RuleSignatureInput): boolean {
+  const opposingActions =
+    (a.actionKey === "issue.add_label" && b.actionKey === "issue.remove_label") ||
+    (a.actionKey === "issue.remove_label" && b.actionKey === "issue.add_label");
+  if (!opposingActions) return false;
+  if (String(a.actionConfig?.label ?? "") !== String(b.actionConfig?.label ?? "")) return false;
+
+  return ruleDestinationStatusesOverlap(a, b);
+}
+
+/** Whether two label actions overlap in at least one applicable status. */
+export function ruleDestinationStatusesOverlap(
+  a: Pick<RuleSignatureInput, "conditions">,
+  b: Pick<RuleSignatureInput, "conditions">,
+): boolean {
+  const aStatuses = ruleDestinationStatusIds(a);
+  const bStatuses = ruleDestinationStatusIds(b);
+  // No destination status means the rule applies globally.
+  if (aStatuses.size === 0 || bStatuses.size === 0) return true;
+  for (const statusId of aStatuses) if (bStatuses.has(statusId)) return true;
+  return false;
+}
+
+/** Same-status label actions cannot be repeated, even with another label. */
+export function labelActionConflict(a: RuleSignatureInput, b: RuleSignatureInput): boolean {
+  const labelActions = new Set(["issue.add_label", "issue.remove_label"]);
+  if (!labelActions.has(a.actionKey) || !labelActions.has(b.actionKey)) return false;
+  // Label actions from different events are independent and may coexist. For
+  // example, an MA event can add its label globally while a card-moved event
+  // adds another label for a particular destination status.
+  if (a.triggerKey !== b.triggerKey) return false;
+  if (!ruleDestinationStatusesOverlap(a, b)) return false;
+  if (a.actionKey === b.actionKey) return true;
+  return opposingLabelRuleConflict(a, b);
 }
 
 /** `null` / `undefined` / `3` / `" 3 "` all reduce to the same comparable text. */

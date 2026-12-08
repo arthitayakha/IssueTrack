@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useTheme } from "@mui/material";
-import { Box, Chip, MenuItem, Tab, Tabs, TextField, Tooltip, Typography } from "@mui/material";
+import { Box, Checkbox, Chip, FormControlLabel, MenuItem, Tab, Tabs, TextField, Tooltip, Typography } from "@mui/material";
 import BoltIcon from "@mui/icons-material/Bolt";
 import LockIcon from "@mui/icons-material/Lock";
 import { useTranslations } from "next-intl";
@@ -26,6 +26,9 @@ interface ActionPickerProps {
   onConfigChange: (key: string, value: string) => void;
   onNeedReference: (type: RuleFieldType) => void;
   blockedActionKeys?: ReadonlySet<string>;
+  blockedLabelIds?: ReadonlySet<string>;
+  /** Keep a legacy selected action visible while editing an existing rule. */
+  preserveSelectedAction?: boolean;
 }
 
 type ParamSchema = { type: string; required?: boolean; maxLength?: number };
@@ -40,6 +43,8 @@ export default function ActionPicker({
   onConfigChange,
   onNeedReference,
   blockedActionKeys = new Set<string>(),
+  blockedLabelIds = new Set<string>(),
+  preserveSelectedAction = false,
 }: ActionPickerProps) {
   const t = useTranslations("Automation.wizard");
   const theme = useTheme();
@@ -50,7 +55,8 @@ export default function ActionPicker({
     (cat) =>
       getPickerActions(triggerKey, cat.key, templateKey).some(
         (action) => !blockedActionKeys.has(action.key) || action.key === actionKey,
-      ),
+      ) ||
+      (preserveSelectedAction && getActionByKey(actionKey ?? "")?.category === cat.key),
   );
 
   // reopening step ② must land on the tab holding the picked action, not tab 1
@@ -71,6 +77,14 @@ export default function ActionPicker({
   const actions = getPickerActions(triggerKey, activeCategory, templateKey).filter(
     (action) => !blockedActionKeys.has(action.key) || action.key === actionKey,
   );
+  const selectedLegacyAction = preserveSelectedAction ? getActionByKey(actionKey ?? "") : undefined;
+  if (
+    selectedLegacyAction &&
+    selectedLegacyAction.category === activeCategory &&
+    !actions.some((action) => action.key === selectedLegacyAction.key)
+  ) {
+    actions.push(selectedLegacyAction);
+  }
 
   function iconFor(key: string) {
     const color = theme.palette.primary.main;
@@ -151,6 +165,20 @@ export default function ActionPicker({
     );
 
     switch (schema.type) {
+      case "boolean":
+        return (
+          <FormControlLabel
+            control={
+              <Checkbox
+                size="small"
+                checked={isSelected && value === "true"}
+                onChange={(event) => onChange(event.target.checked ? "true" : "")}
+              />
+            }
+            label={label}
+            sx={{ mr: 0 }}
+          />
+        );
       case "status":
         return selectRow(refs.statuses.map((s) => ({ value: String(s.id), label: s.name })));
       case "user":
@@ -162,7 +190,11 @@ export default function ActionPicker({
       case "category":
         return selectRow(refs.categories.map((c) => ({ value: String(c.id), label: c.name })));
       case "label":
-        return selectRow(refs.labels.map((l) => ({ value: String(l.id), label: l.name })));
+        return selectRow(
+          refs.labels
+            .filter((l) => !blockedLabelIds.has(String(l.id)))
+            .map((l) => ({ value: String(l.id), label: l.name })),
+        );
       case "number":
         return (
           <TextField

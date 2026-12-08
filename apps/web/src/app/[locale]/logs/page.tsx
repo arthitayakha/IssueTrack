@@ -5,7 +5,6 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   InputAdornment,
   MenuItem,
@@ -24,6 +23,7 @@ import RequirePermission from "@/components/require-permission";
 import { Pagination } from "@/components/pagination";
 import { useNotification } from "@/components/notification";
 import { usePermissions } from "@/lib/permissions";
+import { useAuthStore } from "@/lib/auth-store";
 import { errorMessage } from "@/lib/api";
 import { fetchActivityLogs, fetchAllLogRows } from "@/lib/logs-api";
 import type { LogFilters, PaginatedLogs } from "@/lib/logs-api";
@@ -78,22 +78,6 @@ const TYPE_ROW_TEXT_SX = { fontSize: 13 } as const;
  * filter and the API can never disagree on what the fifth group even is.
  */
 const TYPES: Array<ActivityLogType | ""> = ["", ...ACTIVITY_GROUP_ORDER];
-
-/**
- * Chip colour per group — pulled from the MUI palette, never a raw hex.
- * `Record<ActivityLogType, …>` is exhaustive on purpose: a new group without a
- * colour here is a type error, not an `undefined.main` crash on the page.
- */
-const TYPE_COLOR: Record<
-  ActivityLogType,
-  "info" | "success" | "warning" | "primary" | "secondary"
-> = {
-  card: "info",
-  comment: "success",
-  rule: "warning",
-  user: "primary",
-  data: "secondary",
-};
 
 /** `card.edited` lists these keys — the same ones the board writes. */
 const FIELD_KEYS = [
@@ -235,6 +219,7 @@ export default function LogsPage() {
   const t = useTranslations("Logs");
   const theme = useTheme();
   const locale = useLocale();
+  const userEmail = useAuthStore((s) => s.user?.email ?? "");
   const { notify } = useNotification();
   const { can } = usePermissions();
 
@@ -339,7 +324,6 @@ export default function LogsPage() {
           ]),
         ),
       );
-      notify(t("exportDone", { count: all.length }));
     } catch (err) {
       notify(errorMessage(err, t("exportFailed")), "error");
     } finally {
@@ -357,12 +341,13 @@ export default function LogsPage() {
         locale,
         title: t("title"),
         generatedLine: `${t("generatedAt")}: ${new Date().toLocaleString(locale)}`,
+        creatorLine: `${locale === "th" ? "สร้างโดย" : "Created by"}: ${userEmail || "—"}`,
         filterLines: [
           `${t("filters.type")}: ${typeFilter ? t(`type.${typeFilter}`) : t("filters.typeAll")}`,
           `${t("filters.searchPlaceholder")}: ${search || "—"}`,
           `${t("filters.range")}: ${range.from || range.to ? `${range.from || "—"} – ${range.to || "—"}` : t("filters.rangeAll")}`,
         ],
-        totalLine: t("exportDone", { count: all.length }),
+        totalLine: t("total", { count: all.length }),
         filename: `activity-logs-${stamp}.pdf`,
         labels: {
           time: t("columns.time"), actor: t("columns.actor"), role: t("columns.role"),
@@ -372,13 +357,12 @@ export default function LogsPage() {
         actionLabel: (action) => actionLabel(t, action),
         detailLabel: (row) => describe(row, t),
       });
-      notify(t("exportDone", { count: all.length }));
     } catch (err) {
       notify(errorMessage(err, t("exportFailed")), "error");
     } finally {
       setExporting(false);
     }
-  }, [filters, locale, notify, range, search, t, typeFilter]);
+  }, [filters, locale, notify, range, search, t, typeFilter, userEmail]);
 
   return (
     <RequirePermission permission="log.view">
@@ -565,13 +549,7 @@ export default function LogsPage() {
                     )}
                   </DataTableCell>
                   <DataTableCell>
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      color={TYPE_COLOR[row.type]}
-                      label={t(`type.${row.type}`)}
-                      sx={{ fontWeight: 600 }}
-                    />
+                    <Typography variant="body2">{t(`type.${row.type}`)}</Typography>
                   </DataTableCell>
                   <DataTableCell>
                     <Typography variant="body2">{actionLabel(t, row.action)}</Typography>

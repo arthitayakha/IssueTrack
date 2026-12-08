@@ -399,6 +399,8 @@ export default function SettingsPage() {
 
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
   const [editingStatus, setEditingStatus] = useState<IssueStatus | null>(null);
+  const [statusToggleTarget, setStatusToggleTarget] = useState<IssueStatus | null>(null);
+  const [statusToggleLoading, setStatusToggleLoading] = useState(false);
   const [statusForm, setStatusForm] = useState({
     name: "",
     description: "",
@@ -694,6 +696,7 @@ export default function SettingsPage() {
   }
 
   async function handleToggleAppActive(app: App) {
+    if (app.isVisible && app.issueCount > 0 && !window.confirm(`ยืนยันปิดใช้งานแอป "${app.name}"? มีงานที่เกี่ยวข้อง ${app.issueCount} รายการ`)) return;
     try {
       await apiFetch(`/apps/${app.id}/active`, {
         method: "PATCH",
@@ -772,6 +775,8 @@ export default function SettingsPage() {
   }
 
   async function handleToggleCompanyActive(company: Company) {
+    const related = company.appCount ?? 0;
+    if (company.isVisible && related > 0 && !window.confirm(`ยืนยันปิดใช้งานบริษัท "${company.name}"? มีข้อมูลที่เกี่ยวข้อง ${related} รายการ`)) return;
     try {
       await apiFetch(`/companies/${company.id}/active`, {
         method: "PATCH",
@@ -855,6 +860,7 @@ export default function SettingsPage() {
   }
 
   async function handleToggleCategoryActive(category: Category) {
+    if (category.isVisible && category.issueCount > 0 && !window.confirm(`ยืนยันปิดใช้งานหมวดหมู่ "${category.name}"? มีงานที่เกี่ยวข้อง ${category.issueCount} รายการ`)) return;
     try {
       await apiFetch(`/categories/${category.id}/active`, {
         method: "PATCH",
@@ -975,6 +981,11 @@ export default function SettingsPage() {
   }
 
   async function handleToggleStatusActive(status: IssueStatus) {
+    if (status.isActive && status.issueCount > 0) {
+      setStatusToggleTarget(status);
+      return;
+    }
+    setStatusToggleLoading(true);
     try {
       await apiFetch(`/issue-statuses/${status.id}/active`, {
         method: "PATCH",
@@ -990,6 +1001,28 @@ export default function SettingsPage() {
       } else {
         notify(t("genericError"), "error");
       }
+    } finally {
+      setStatusToggleLoading(false);
+    }
+  }
+
+  async function confirmStatusToggle() {
+    if (!statusToggleTarget) return;
+    setStatusToggleLoading(true);
+    try {
+      await apiFetch(`/issue-statuses/${statusToggleTarget.id}/active`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: false }),
+      }, token);
+      setStatuses((prev) =>
+        prev.map((s) => (s.id === statusToggleTarget.id ? { ...s, isActive: false } : s)),
+      );
+      notify(t("statusToggled"));
+      setStatusToggleTarget(null);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : t("genericError"), "error");
+    } finally {
+      setStatusToggleLoading(false);
     }
   }
 
@@ -1077,6 +1110,7 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
   }
 
   async function handleTogglePriorityActive(priority: IssuePriority) {
+    if (priority.isActive && priority.issueCount > 0 && !window.confirm(`ยืนยันปิดใช้งานความสำคัญ "${priority.name}"? มีงานที่เกี่ยวข้อง ${priority.issueCount} รายการ`)) return;
     try {
       await apiFetch(`/issue-priorities/${priority.id}/active`, {
         method: "PATCH",
@@ -1152,6 +1186,7 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
   }
 
   async function handleToggleLabelActive(label: Label) {
+    if (label.isActive && label.issueCount > 0 && !window.confirm(`ยืนยันปิดใช้งานป้าย "${label.name}"? มีงานที่เกี่ยวข้อง ${label.issueCount} รายการ`)) return;
     try {
       await toggleLabelActive(label.id, !label.isActive);
       setLabels((prev) =>
@@ -1906,6 +1941,26 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
               </Button>
             </DialogActions>
           </Dialog>
+
+          <ConfirmDialog
+            open={!!statusToggleTarget}
+            title={t("statusDeactivateTitle")}
+            message={
+              statusToggleTarget
+                ? t("statusDeactivateMessage", {
+                    name: statusToggleTarget.name,
+                    issueCount: statusToggleTarget.issueCount,
+                  })
+                : null
+            }
+            confirmLabel={t("confirm")}
+            cancelLabel={t("cancel")}
+            loading={statusToggleLoading}
+            onConfirm={() => void confirmStatusToggle()}
+            onClose={() => {
+              if (!statusToggleLoading) setStatusToggleTarget(null);
+            }}
+          />
 
           <ConfirmDialog
             open={!!deleteTarget}

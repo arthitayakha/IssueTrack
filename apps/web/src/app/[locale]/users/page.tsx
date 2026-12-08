@@ -801,23 +801,8 @@ export default function UsersPage() {
   }
 
   async function handleTogglePositionActive(position: Position) {
-    if (!position.isActive) {
-      try {
-        const users = await apiFetch<PositionUser[]>(`/positions/${position.id}/users`, {}, token);
-        if (users.length > 0) {
-          setWarningPosition(position);
-          setWarningUsers(users);
-          return;
-        }
-      } catch (err) {
-        if (err instanceof ApiError) {
-          notify(err.message, "error");
-        } else {
-          notify(t("genericError"), "error");
-        }
-        return;
-      }
-    }
+    if (position.isActive && position.userCount > 0 &&
+      !window.confirm(`ยืนยันปิดใช้งานตำแหน่ง "${position.name}"? มีผู้ใช้ที่เกี่ยวข้อง ${position.userCount} คน`)) return;
     try {
       await apiFetch(`/positions/${position.id}/active`, {
         method: "PATCH",
@@ -917,6 +902,8 @@ export default function UsersPage() {
   }
 
   async function handleToggleRoleActive(role: Role) {
+    if (role.isActive && role.userCount > 0 &&
+      !window.confirm(`ยืนยันปิดใช้งานบทบาท "${role.name}"? มีผู้ใช้ที่เกี่ยวข้อง ${role.userCount} คน`)) return;
     try {
       await apiFetch(`/roles/${role.id}/active`, {
         method: "PATCH",

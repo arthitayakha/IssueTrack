@@ -27,6 +27,7 @@ import { fetchRuleActivity, fetchRuleActivityActors } from "@/lib/rules-api";
 import type { PaginatedActivity, RuleActivityActor } from "@/lib/rules-api";
 import { exportRuleActivityPdf } from "@/lib/rule-activity-pdf";
 import { errorMessage } from "@/lib/api";
+import { useAuthStore } from "@/lib/auth-store";
 import { Pagination } from "@/components/pagination";
 import DataTable, {
   DataTableHead,
@@ -115,6 +116,7 @@ export default function RunHistoryDialog({ onClose }: RunHistoryDialogProps) {
   const tRuns = useTranslations("Automation.runs");
   const theme = useTheme();
   const locale = useLocale();
+  const userEmail = useAuthStore((s) => s.user?.email ?? "");
 
   /** เมนูของฟิลเตอร์ pill — มุมมน + เงา เหมือนฝั่งแดชบอร์ด. */
   const pillMenuProps = {
@@ -232,6 +234,7 @@ export default function RunHistoryDialog({ onClose }: RunHistoryDialogProps) {
         generatedLine: tRuns("exportedAt", {
           date: new Date().toLocaleString(locale, { dateStyle: "short", timeStyle: "short" }),
         }),
+        creatorLine: `${locale === "th" ? "สร้างโดย" : "Created by"}: ${userEmail || "—"}`,
         filterLines: [
           `${tRuns("filterAction")}: ${actionLabelText}`,
           `${tRuns("filterActor")}: ${actorLabel}`,

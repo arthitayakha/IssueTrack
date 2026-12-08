@@ -77,7 +77,10 @@ function makeService() {
   const issueStatuses = repo({
     findOne: jest.fn().mockResolvedValue({ id: 1, name: "Todo" }),
   });
-  const categories = repo();
+  const issuePriorities = repo();
+  const categories = repo({
+    findOne: jest.fn().mockResolvedValue({ id: 3, name: "Category 3", isVisible: true }),
+  });
   const labels = repo();
   const workSessions = { stop: jest.fn().mockResolvedValue(null) };
   // default to "sees all" (admin-like); the permanent-delete scope test drops it
@@ -93,12 +96,17 @@ function makeService() {
       resolution: new Set<number>(),
       locked: new Set<number>(),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     }),
     startTimerApplies: jest.fn().mockResolvedValue(new Set<number>()),
     // the step-only drag guard: off by default so every test opts in
     isStepOnlyMoveActive: jest.fn().mockResolvedValue(false),
     // the "task type before moving" gate: no gated status by default
     taskTypeGateStatuses: jest.fn().mockResolvedValue(new Set<number>()),
+    taskTypeRequiredAll: jest.fn().mockResolvedValue(false),
+    requiresActualTimeBeforeLeaving: jest.fn().mockResolvedValue(false),
+    actualTimeRequiredStatusIds: jest.fn().mockResolvedValue([]),
+    actualTimeRequiredAll: jest.fn().mockResolvedValue(false),
     // the unlock-button switch: off by default so every test opts in
     isUnlockRuleActive: jest.fn().mockResolvedValue(false),
     // the stale policy (red border + 09:00 bell): no active rule by default
@@ -149,6 +157,7 @@ function makeService() {
       activityLogs,
       users,
       issueStatuses,
+      issuePriorities,
       categories,
       labels,
       workSessions,
@@ -339,6 +348,24 @@ describe("IssuesService.move — time entry gate", () => {
       staleNotifiedAt: null,
     });
   });
+
+  it("blocks leaving a status when the matching rule requires actual time", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 9, actualFixDuration: null }));
+    rulesEngine.requiresActualTimeBeforeLeaving.mockResolvedValue(true);
+
+    await expect(service.move(5, 1, ACTOR)).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(issues.update).not.toHaveBeenCalled();
+  });
+
+  it("allows leaving a required status after actual time is entered", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 9, actualFixDuration: 3600 }));
+    rulesEngine.requiresActualTimeBeforeLeaving.mockResolvedValue(true);
+
+    await expect(service.move(5, 1, ACTOR)).resolves.toBeDefined();
+    expect(issues.update).toHaveBeenCalled();
+  });
 });
 
 describe("IssuesService.move — step-only guard (issue.move_step_only rule)", () => {
@@ -496,6 +523,38 @@ describe("IssuesService.move — task-type gate (issue.require_task_type rule)",
 
     expect(issues.update).toHaveBeenCalled();
   });
+
+  it("blocks an untyped card in ANY status when the active rule names no status (global gate)", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    rulesEngine.taskTypeGateStatuses.mockResolvedValue(new Set());
+    rulesEngine.taskTypeRequiredAll.mockResolvedValue(true);
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 2, taskType: null })); // รอดำเนินการ
+
+    await expect(service.move(5, 3, ACTOR)).rejects.toThrow(UnprocessableEntityException);
+    expect(issues.update).not.toHaveBeenCalled();
+  });
+
+  it("allows the move once the type is set, even under a global gate", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    rulesEngine.taskTypeGateStatuses.mockResolvedValue(new Set());
+    rulesEngine.taskTypeRequiredAll.mockResolvedValue(true);
+    issues.findOne.mockResolvedValue(issueRow({ statusId: 2, taskType: "bug" }));
+
+    await service.move(5, 3, ACTOR);
+
+    expect(issues.update).toHaveBeenCalled();
+  });
+
+  it("a global gate does not block a card that has no status", async () => {
+    const { service, issues, rulesEngine } = makeService();
+    rulesEngine.taskTypeGateStatuses.mockResolvedValue(new Set());
+    rulesEngine.taskTypeRequiredAll.mockResolvedValue(true);
+    issues.findOne.mockResolvedValue(issueRow({ statusId: null, taskType: null }));
+
+    await service.move(5, 1, ACTOR);
+
+    expect(issues.update).toHaveBeenCalled();
+  });
 });
 
 describe("IssuesService.move — status lock (issue.lock rule)", () => {
@@ -508,6 +567,7 @@ describe("IssuesService.move — status lock (issue.lock rule)", () => {
       resolution: new Set<number>(),
       locked: new Set<number>([4]),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     });
 
     await expect(service.move(5, 3, ACTOR)).rejects.toThrow(ConflictException);
@@ -523,6 +583,7 @@ describe("IssuesService.move — status lock (issue.lock rule)", () => {
       resolution: new Set<number>(),
       locked: new Set<number>([4]),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     });
 
     await service.move(5, 3, ACTOR);
@@ -592,6 +653,7 @@ describe("IssuesService.unlock — the one-shot release", () => {
       resolution: new Set<number>(),
       locked: new Set<number>([4]),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     });
 
     await expect(service.unlock(5, ACTOR)).rejects.toThrow(ForbiddenException);
@@ -626,6 +688,7 @@ describe("IssuesService.findOne — the lock the board renders", () => {
       resolution: new Set<number>(),
       locked: new Set<number>([4]),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     });
 
     const result = await service.findOne(5);
@@ -642,6 +705,7 @@ describe("IssuesService.findOne — the lock the board renders", () => {
       resolution: new Set<number>(),
       locked: new Set<number>([4]),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     });
 
     const result = await service.findOne(5);
@@ -656,16 +720,33 @@ describe("IssuesService.movePolicy — what the card menu keys off", () => {
     rulesEngine.isStepOnlyMoveActive.mockResolvedValue(true);
     rulesEngine.isUnlockRuleActive.mockResolvedValue(true);
     rulesEngine.taskTypeGateStatuses.mockResolvedValue(new Set([1, 2]));
+    rulesEngine.taskTypeRequiredAll.mockResolvedValue(false);
 
     await expect(service.movePolicy()).resolves.toEqual({
       stepOnly: true,
       unlockAvailable: true,
       requireTaskTypeStatusIds: [1, 2],
+      taskTypeRequiredAll: false,
+      actualTimeRequiredStatusIds: [],
+      actualTimeRequiredAll: false,
       customerDeleteStatusIds: [],
       customerEditStatusIds: [],
       staleRules: [],
       hideStaleRules: [],
     });
+  });
+
+  it("reports a global task-type gate when the active rule names no status", async () => {
+    const { service, rulesEngine } = makeService();
+    rulesEngine.taskTypeGateStatuses.mockResolvedValue(new Set());
+    rulesEngine.taskTypeRequiredAll.mockResolvedValue(true);
+
+    await expect(service.movePolicy()).resolves.toEqual(
+      expect.objectContaining({
+        requireTaskTypeStatusIds: [],
+        taskTypeRequiredAll: true,
+      }),
+    );
   });
 });
 
@@ -1043,6 +1124,7 @@ describe("IssuesService.update — the task-type field lock (issue.require_task_
       resolution: new Set<number>(),
       locked: new Set<number>(),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     });
 
     await service.update(5, { taskType: "ma" }, ACTOR);
@@ -1077,6 +1159,7 @@ describe("IssuesService.update — the task-type field lock (issue.require_task_
       resolution: new Set<number>(),
       locked: new Set<number>(),
       taskType: new Set<number>(),
+      taskTypeGlobal: false,
     });
     issues.findOne.mockResolvedValue(issueRow({ statusId: 2, taskType: "bug" }));
     expect((await service.findOne(5)).canEditTaskType).toBe(true);

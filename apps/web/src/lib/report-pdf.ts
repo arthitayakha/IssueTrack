@@ -1,5 +1,4 @@
 import { theme } from "@/lib/theme";
-import { alpha } from "@mui/material/styles";
 import type { ReportView } from "@/lib/reports-api";
 import type {
   CustomTableLayout,
@@ -34,24 +33,37 @@ const VFS_BOLD = "Sarabun-Bold.ttf";
  * column keeps break-all: Thai runs carry no spaces and must not overflow
  * their fixed-width cell.
  */
-const WRAP_AT_SPACES = new Set([
-  "receivedAt",
-  "workStarted",
-  "workEnded",
-  "duration",
-  "enteredTime",
-  "lastAt",
-]);
+/**
+ * A4 landscape is 841.89 × 595.28 pt. pdfmake margins are
+ * [top, right, bottom, left] — symmetric left/right keeps the table centred
+ * with an even white gutter on both sides (matching the on-screen report).
+ */
+export const REPORT_PAGE_MARGIN: [number, number, number, number] = [24, 28, 24, 28];
+/** The printable width is the page width minus the HORIZONTAL margins, not the vertical ones. */
+export const REPORT_CONTENT_WIDTH = 841.89 - REPORT_PAGE_MARGIN[1] - REPORT_PAGE_MARGIN[3];
+/**
+ * The table is deliberately NARROWER than the printable box: pdfmake clips a
+ * table that ends exactly on the content boundary flush to the page edge,
+ * which is why the right margin used to disappear while the left stayed.
+ * The extra inset on the right leaves a visible white gutter there. The navy
+ * separator line still spans the full content width — only the table is inset.
+ */
+export const REPORT_TABLE_INSET = 12;
+export const REPORT_TABLE_WIDTH = REPORT_CONTENT_WIDTH - REPORT_TABLE_INSET * 2;
+export const REPORT_TITLE_FONT_SIZE = 13;
+export const REPORT_META_FONT_SIZE = 7.5;
+export const REPORT_BODY_FONT_SIZE = 8.5;
+export const REPORT_FOOTER_FONT_SIZE = 7;
 
-/** A4 landscape is 841.89 × 595.28 pt; margins leave a 793.89 pt content box. */
-const PAGE_MARGIN: [number, number, number, number] = [24, 26, 24, 32];
-const CONTENT_WIDTH = 841.89 - PAGE_MARGIN[0] - PAGE_MARGIN[2];
+/** Keep text density consistent across every PDF exporter. */
+export function reportFontSize(columnCount: number): number {
+  return columnCount >= 16 ? 6.5 : columnCount >= 10 ? 7.5 : REPORT_BODY_FONT_SIZE;
+}
 
 /**
  * Fixed table width (pt) per column key, per view. Keys without an entry
- * (title / description / analysis / resolution, person / app) become star
- * columns and split whatever width the fixed columns leave over — hiding
- * columns on screen therefore widens the free-text columns in the PDF too.
+ * receive a default width during normalization below; keeping every final
+ * width numeric prevents pdfmake star columns from expanding past the page.
  *
  * The assignee view carries the task-detail columns (same registry the
  * show/hide menu drives) when the export splices each person's tasks under
@@ -124,9 +136,33 @@ const COLUMN_WIDTHS: Record<ReportView, Record<string, number>> = {
 };
 
 /**
+ * Keep every report table inside the printable A4 landscape content box,
+ * inset from the right edge by REPORT_TABLE_GUTTER so the last column is
+ * never clipped (pdfmake draws a table that ends exactly on the content
+ * boundary right up to the page edge, eating the right margin).
+ */
+const DEFAULT_REPORT_COLUMN_WIDTH = 60;
+
+export function fitReportWidths(widths: Array<number | string>): number[] {
+  const numericWidths = widths.map((width) =>
+    typeof width === "number" ? width : DEFAULT_REPORT_COLUMN_WIDTH,
+  );
+  const numericTotal = numericWidths.reduce((sum, width) => sum + width, 0);
+  const scale = REPORT_TABLE_WIDTH / numericTotal;
+  const fitted = numericWidths.map((width) => Math.max(1, Math.round(width * scale * 100) / 100));
+  const roundingDifference = REPORT_TABLE_WIDTH - fitted.reduce((sum, width) => sum + width, 0);
+
+  // Put the rounding remainder on the final column so the table edge lands
+  // exactly on the right content boundary instead of accumulating drift.
+  if (fitted.length > 0) fitted[fitted.length - 1] += roundingDifference;
+  return fitted;
+}
+
+/**
  * Aggregate-row fill in the table layout — theme token, never a hardcoded hex.
  */
-const SUMMARY_FILL = alpha(theme.palette.navy.main, 0.06);
+// pdfmake does not reliably render CSS rgba() strings in table fills.
+const SUMMARY_FILL = "#eef1f7";
 
 /**
  * Navy header row + alternating stripe, hairline borders in the table token —
@@ -137,7 +173,9 @@ const SUMMARY_FILL = alpha(theme.palette.navy.main, 0.06);
  * the aggregates and keep a light navy tint + bold text so they still read as
  * one line among the task rows spliced underneath them.
  */
-function tableLayout(isSummary: (dataRow: number) => boolean): CustomTableLayout {
+export function createReportTableLayout(
+  isSummary: (dataRow: number) => boolean = () => false,
+): CustomTableLayout {
   return {
     hLineWidth: (row, node) =>
       row === 0 || row === node.table.body.length ? 1 : 0.4,
@@ -147,7 +185,10 @@ function tableLayout(isSummary: (dataRow: number) => boolean): CustomTableLayout
     fillColor: (row) => {
       if (row === 0) return theme.palette.navy.main;
       if (row > 0 && isSummary(row - 1)) return SUMMARY_FILL;
-      return row % 2 === 0 ? theme.custom.tableStripe : null;
+      // pdfmake/PDF viewers can render an unfilled cell as black when the
+      // document is viewed with a dark canvas. Use an explicit white fill so
+      // every normal report row remains readable.
+      return row % 2 === 0 ? theme.custom.tableStripe : theme.palette.common.white;
     },
     paddingLeft: () => 3,
     paddingRight: () => 3,
@@ -178,92 +219,97 @@ export interface ReportPdfInput {
   filename: string;
 }
 
+export interface StandardReportPdfInput {
+  title: string;
+  /** Metadata lines rendered between the title and the separator. */
+  metaLines: string[];
+  keys: string[];
+  headers: string[];
+  data: Array<Array<string | number>>;
+  widths: Array<number | string>;
+  summaryRows?: number[];
+  fontSize?: number;
+}
+
 /**
- * The document definition on its own — pure, so it can be smoke-tested
- * outside the browser (fonts and the pdfmake chunk are wired separately).
+ * Single PDF layout contract used by every report exporter. Report-specific
+ * code supplies only its columns and values; all visual decisions stay here.
  */
-export function buildReportPdfDoc(input: ReportPdfInput): TDocumentDefinitions {
-  const widths = input.keys.map((key) => COLUMN_WIDTHS[input.view][key] ?? "*");
-  /**
-   * A column is numeric when every **non-empty** cell carries a number —
-   * mirrors the screen's right alignment (the CSV keeps the raw String(value),
-   * so PDF and CSV show identical text). Empty cells are allowed: a task row
-   * leaves the summary-only columns (งานทั้งหมด / ยังเปิดอยู่ / งานล่าสุด)
-   * blank, and one blank must not demote the whole column to left.
-   */
+export function buildStandardReportPdfDoc(
+  input: StandardReportPdfInput,
+): TDocumentDefinitions {
   const numeric = input.keys.map((_, col) => {
     const filled = input.data.map((row) => row[col]).filter((v) => v !== "");
     return filled.length > 0 && filled.every((v) => typeof v === "number");
   });
-  // 18 columns on A4 landscape is the tight case; fewer columns earn space.
-  const fontSize =
-    input.keys.length >= 16 ? 6.5 : input.keys.length >= 10 ? 7.5 : 9;
-
-  /** Aggregate rows (assignee view) — tinted by the layout, bold in the cell. */
+  const fontSize = input.fontSize ?? REPORT_BODY_FONT_SIZE;
   const summary = new Set(input.summaryRows ?? []);
+  const wrapKeys = new Set([
+    "receivedAt",
+    "workStarted",
+    "workEnded",
+    "duration",
+    "enteredTime",
+    "lastAt",
+    "time",
+    "detail",
+  ]);
   const cellStyle = (col: number, strong: boolean): string => {
-    const wrap = WRAP_AT_SPACES.has(input.keys[col]);
+    const wrap = wrapKeys.has(input.keys[col]);
     if (strong) return wrap ? "cellWrapStrong" : "cellStrong";
     return wrap ? "cellWrap" : "cell";
   };
-
   const head: TableCell[] = input.headers.map((text, col) => ({
     text,
     style: "head",
     alignment: numeric[col] ? "right" : "left",
   }));
-  const body: TableCell[][] = input.data.map((row, r) => {
-    const strong = summary.has(r);
-    return row.map((value, col) => ({
+  const body: TableCell[][] = input.data.map((row, rowIndex) =>
+    row.map((value, col) => ({
       text: String(value),
-      style: cellStyle(col, strong),
+      style: cellStyle(col, summary.has(rowIndex)),
       alignment: numeric[col] ? "right" : "left",
-    }));
-  });
+    })),
+  );
 
   return {
     pageSize: "A4",
     pageOrientation: "landscape",
-    pageMargins: PAGE_MARGIN,
+    pageMargins: REPORT_PAGE_MARGIN,
     defaultStyle: {
       font: FONT_FAMILY,
       fontSize,
       color: theme.palette.text.primary,
     },
-    info: { title: `${input.title} — ${input.viewLabel}` },
+    info: { title: input.title },
     styles: {
       title: {
-        fontSize: 13,
+        fontSize: REPORT_TITLE_FONT_SIZE,
         bold: true,
         color: theme.palette.navy.main,
         margin: [0, 0, 0, 3],
       },
       meta: {
-        fontSize: 7.5,
+        fontSize: REPORT_META_FONT_SIZE,
         color: theme.palette.text.secondary,
         margin: [0, 0, 0, 1],
       },
       head: { bold: true, color: theme.palette.common.white, fontSize },
-      // break-all: Thai runs have no spaces, so a long run would otherwise
-      // overflow its fixed-width cell instead of wrapping.
       cell: { fontSize, wordBreak: "break-all" },
-      // space-preferred wrapping for the date/duration columns
       cellWrap: { fontSize, wordBreak: "normal" },
-      // aggregate rows (assignee summary) — bolder so a total line reads as one
       cellStrong: { fontSize, bold: true, wordBreak: "break-all" },
       cellWrapStrong: { fontSize, bold: true, wordBreak: "normal" },
     },
     content: [
-      { text: `${input.title} — ${input.viewLabel}`, style: "title" },
-      { text: input.rangeLine, style: "meta" },
-      { text: input.generatedLine, style: "meta" },
+      { text: input.title, style: "title" },
+      ...input.metaLines.map((text) => ({ text, style: "meta" as const })),
       {
         canvas: [
           {
             type: "line",
             x1: 0,
             y1: 0,
-            x2: CONTENT_WIDTH,
+            x2: REPORT_CONTENT_WIDTH,
             y2: 0,
             lineWidth: 1,
             lineColor: theme.palette.navy.main,
@@ -274,21 +320,39 @@ export function buildReportPdfDoc(input: ReportPdfInput): TDocumentDefinitions {
       {
         table: {
           headerRows: 1,
-          widths,
+          widths: fitReportWidths(input.widths),
           body: [head, ...body],
           dontBreakRows: true,
         },
-        layout: tableLayout((r) => summary.has(r)),
+        layout: createReportTableLayout((row) => summary.has(row)),
+        margin: [REPORT_TABLE_INSET, 0, REPORT_TABLE_INSET, 0],
       },
     ],
     footer: (currentPage, pageCount) => ({
       text: `${currentPage} / ${pageCount}`,
       alignment: "right",
-      fontSize: 7,
+      fontSize: REPORT_FOOTER_FONT_SIZE,
       color: theme.palette.text.secondary,
-      margin: [PAGE_MARGIN[0], 0, PAGE_MARGIN[2], 0],
+      margin: [REPORT_PAGE_MARGIN[0], 0, REPORT_PAGE_MARGIN[2], 0],
     }),
   };
+}
+
+/**
+ * The document definition on its own — pure, so it can be smoke-tested
+ * outside the browser (fonts and the pdfmake chunk are wired separately).
+ */
+export function buildReportPdfDoc(input: ReportPdfInput): TDocumentDefinitions {
+  return buildStandardReportPdfDoc({
+    title: `${input.title} — ${input.viewLabel}`,
+    metaLines: [input.rangeLine, input.generatedLine],
+    keys: input.keys,
+    headers: input.headers,
+    data: input.data,
+    widths: input.keys.map((key) => COLUMN_WIDTHS[input.view][key] ?? "*"),
+    summaryRows: input.summaryRows,
+    fontSize: reportFontSize(input.keys.length),
+  });
 }
 
 type PdfMakeModule = typeof import("pdfmake");

@@ -27,6 +27,7 @@ import {
   DEFAULT_SORT,
   downloadCsv,
   fetchAllReportRows,
+  fetchAllAssigneeTasks,
   fetchAssigneeTasks,
   fetchReportRows,
   loadCompanyReportData,
@@ -41,7 +42,7 @@ import {
 import type {
   AssigneeGroup,
   CompanyRow,
-  ContractKind,
+  ReportKind,
   FilterOptions,
   IssueRow,
   ReportFilters,
@@ -164,13 +165,13 @@ function parseTaskTypes(raw: string | null): IssueTaskType[] {
 }
 
 /** `?kind=renew,buy` — 2 ค่าของ `app_companies.kind` (ตัวกรองฝั่ง client). */
-function parseKinds(raw: string | null): ContractKind[] {
+function parseKinds(raw: string | null): ReportKind[] {
   if (!raw) return [];
-  const allowed = new Set<string>(["renew", "buy"]);
+  const allowed = new Set<string>(["renew", "buy", "expired", "cancelled"]);
   return raw
     .split(",")
     .map((s) => s.trim())
-    .filter((s): s is ContractKind => allowed.has(s));
+    .filter((s): s is ReportKind => allowed.has(s));
 }
 
 function parseView(raw: string): ReportView {
@@ -380,7 +381,20 @@ function ReportsScreen() {
     loadCompanyReportData()
       .then(({ appContracts, usageCounts }) => {
         if (cancelled) return;
-        setOptions({ ...EMPTY_FILTER_OPTIONS, appContracts });
+        // The company view loads its data through `/systems`, which returns
+        // app × company contract rows rather than the dictionaries used by
+        // the issue views. Build the filter dictionaries from that same
+        // payload; otherwise the panel receives empty `apps`/`companies`
+        // arrays and every section displays "ไม่พบรายการ".
+        const apps = appContracts.map(({ id, name }) => ({ id, name }));
+        const companies = Array.from(
+          new Map(
+            appContracts
+              .flatMap((app) => app.companies)
+              .map((company) => [company.id, { id: company.id, name: company.name }] as const),
+          ).values(),
+        );
+        setOptions({ ...EMPTY_FILTER_OPTIONS, apps, companies, appContracts });
         setDeductionCounts({
           status: "ready",
           byRecord: new Map(usageCounts.map((item) => [item.recordId, item])),
@@ -744,7 +758,7 @@ function ReportsScreen() {
       for (const r of all as SummaryRow[]) {
         const group = rowGroup(r);
         if (group == null) continue; // total row has no detail
-        byPerson.set(group, await fetchAssigneeTasks(group, filters));
+        byPerson.set(group, await fetchAllAssigneeTasks(group, filters));
       }
       return byPerson;
     },
@@ -814,8 +828,11 @@ function ReportsScreen() {
      * ถ้าไม่ส่ง แถวนอกหน้า 1 จะexportว่างเปล่า)
      */
     (all: ReportRows[], exportCounts?: Map<number, UsageCount>): CsvMatrix => {
-      const fmt = (iso: string) =>
-        new Date(iso).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" });
+      const fmt = (iso: string) => {
+        const date = new Date(iso);
+        const pad = (value: number) => String(value).padStart(2, "0");
+        return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+      };
       const fmtDay = (iso: string) =>
         new Date(iso).toLocaleDateString(locale, { dateStyle: "short" });
       /**
@@ -943,7 +960,9 @@ function ReportsScreen() {
                     ? st("kindBuy")
                     : r.kind === "expired"
                       ? st("afterExpiry")
-                      : st("renew"),
+                      : r.kind === "cancelled"
+                        ? t("filters.cancelledContract")
+                        : st("renew"),
             },
             { key: "startedAt", header: t("columns.startedAt"), value: (r) => fmtContractDay(r.startedAt) },
             { key: "expiresAt", header: t("columns.expiresAt"), value: (r) => fmtContractDay(r.expiresAt) },

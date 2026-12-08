@@ -1338,6 +1338,7 @@ const KanbanColumn = memo(function KanbanColumn({
   const { setNodeRef: setDroppableNodeRef, isOver: isColumnOver } = useDroppable({
     id: `status-drop-${status.id}`,
     data: { type: "status-drop", statusId: status.id },
+    disabled: !status.isActive,
   });
 
   const theme = useTheme();
@@ -2329,8 +2330,8 @@ function IssueDetailDialog({
         setComments(c.status === "fulfilled" ? c.value : []);
         setLogs(l.status === "fulfilled" ? l.value : []);
         setAttachments(a.status === "fulfilled" ? a.value : []);
-        setPriorities(p.status === "fulfilled" ? p.value : []);
-        setUsers(u.status === "fulfilled" ? u.value : []);
+        setPriorities(p.status === "fulfilled" ? p.value.filter((item) => item.isActive) : []);
+        setUsers(u.status === "fulfilled" ? u.value.filter((item) => item.isActive) : []);
         const failed = results.find((r) => r.status === "rejected");
         if (failed && failed.status === "rejected") {
           fail(getErrorMessage(failed.reason, t("loadFailed")));
@@ -2916,16 +2917,15 @@ function IssueDetailDialog({
                 </Typography>
               ) : (
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                  {/* locked by the rule before anything was chosen — say
-                      "ยังไม่ระบุ" so it reads as a locked empty field; the bare
-                      "—" stays for users who simply may not edit the card */}
-                  {canEditIssue ? t("detail.taskTypeUnset") : "—"}
+                  {/* no value yet — always say "ยังไม่ระบุ", whether the field is
+                      locked by a rule or the user simply may not edit the card */}
+                  {t("detail.taskTypeUnset")}
                 </Typography>
               )}
-              {/* no caption here on purpose: the locked field just shows its
-                  value (ยังไม่ระบุ / —) — the rule's explanation was dropped
-                  from the popup; key `detail.taskTypeLockedHint` stays in the
-                  messages (keep-unused-keys) should it ever come back */}
+              {/* no caption here on purpose: the field just shows its value —
+                  the rule's explanation was dropped from the popup; key
+                  `detail.taskTypeLockedHint` stays in the messages
+                  (keep-unused-keys) should it ever come back */}
             </Grid>
             <Grid item xs={12} sm={4}>
               <Typography variant="caption" color="text.secondary" display="block">
@@ -3059,7 +3059,9 @@ function IssueDetailDialog({
                 }}
               />
             ) : (
-              <Typography variant="body2">—</Typography>
+              <Typography variant="body2" color="text.secondary">
+                {t("detail.notSet")}
+              </Typography>
             )}
           </Box>
           {/* ⏱ เวลา + 📅 วันกำหนดส่ง — the card itself has no buttons; timers run via rules */}
@@ -3388,7 +3390,7 @@ function IssueDetailDialog({
             transformOrigin={{ vertical: "top", horizontal: "left" }}
             PaperProps={{ sx: { ...pillPaperSx(theme), minWidth: 180 } }}
           >
-            {statuses.map((s) => {
+            {statuses.filter((s) => s.isActive || s.id === draftStatusId).map((s) => {
               const selected = draftStatusId === s.id;
               return (
                 <Box
@@ -4422,6 +4424,9 @@ function KanbanView({
   roleName,
   stepOnlyMoves,
   taskTypeGateIds,
+  taskTypeRequiredAll,
+  actualTimeRequiredStatusIds,
+  actualTimeRequiredAll,
   customerDeleteStatusIds,
   customerEditStatusIds,
   staleRules,
@@ -4463,6 +4468,10 @@ function KanbanView({
    * untyped card sitting in one of them ([] = no rule, fail open).
    */
   taskTypeGateIds: number[];
+  /** global task-type gate (an active rule with no status) — every column refuses an untyped card */
+  taskTypeRequiredAll: boolean;
+  actualTimeRequiredStatusIds: number[];
+  actualTimeRequiredAll: boolean;
   /** Statuses where a customer may permanently delete (rule or entry-column fallback). */
   customerDeleteStatusIds: number[];
   customerEditStatusIds: number[];
@@ -4509,7 +4518,7 @@ function KanbanView({
   /** Last column the step-only rule refused during this drag (drop feedback). */
   const blockedTargetStatusId = useRef<number | null>(null);
   /** Which guard refused the last preview — step-only or the task-type gate. */
-  const blockedReasonRef = useRef<"step" | "taskType" | null>(null);
+  const blockedReasonRef = useRef<"step" | "taskType" | "actualTime" | "inactive" | null>(null);
   /**
    * The column the dragged card currently sits in *during the preview*.
    * `issueMap` is a render-time snapshot — a fast second `dragOver` reads the
@@ -4541,7 +4550,10 @@ function KanbanView({
    * CARDS — exactly like every other filter — instead of collapsing the board
    * to a single column. Table/folder already behave this way.
    */
-  const visibleStatuses = localStatuses;
+  const visibleStatuses = useMemo(
+    () => localStatuses.filter((status) => status.isActive),
+    [localStatuses],
+  );
 
   /**
    * ONE request per column: `?statuses=<id>&limit=20` with the shared query.
@@ -4606,13 +4618,13 @@ function KanbanView({
   const loadBoard = useCallback(async () => {
     const targets =
       selectedStatusIds.length > 0
-        ? localStatuses.filter((s) => selectedStatusIds.includes(s.id))
-        : localStatuses;
+        ? visibleStatuses.filter((s) => selectedStatusIds.includes(s.id))
+        : visibleStatuses;
     // A status filter narrows the CARDS, never the set of rendered columns —
     // unselected columns simply show a correct zero.
     setColumns((prev) => {
       const next = { ...prev };
-      for (const s of localStatuses) {
+      for (const s of visibleStatuses) {
         if (!targets.some((t) => t.id === s.id)) {
           next[s.id] = { items: [], page: 0, total: 0, loading: false };
         }
@@ -4620,7 +4632,7 @@ function KanbanView({
       return next;
     });
     await Promise.all(targets.map((s) => loadColumn(s.id, 1, false)));
-  }, [localStatuses, selectedStatusIds, loadColumn]);
+  }, [visibleStatuses, selectedStatusIds, loadColumn]);
 
   useEffect(() => {
     if (localStatuses.length === 0) return;
@@ -4788,6 +4800,14 @@ function KanbanView({
     if (!targetStatusId) {
       return;
     }
+    const targetStatus = localStatuses.find((status) => status.id === targetStatusId);
+    if (!targetStatus?.isActive) {
+      blockedTargetStatusId.current = targetStatusId;
+      blockedReasonRef.current = "inactive";
+      dragTargetStatusId.current = null;
+      setHoverStatusId(null);
+      return;
+    }
     // Where the card sits *right now*: `issueMap` is a render-time snapshot,
     // so two fast `dragOver`s would both read the original column out of it.
     const sourceStatusId = previewSourceStatusId.current ?? activeIssue.statusId;
@@ -4808,11 +4828,23 @@ function KanbanView({
     // same snap-back as the step-only refusal, its own message on release
     if (
       sourceStatusId != null &&
-      taskTypeGateIds.includes(sourceStatusId) &&
+      (taskTypeRequiredAll || taskTypeGateIds.includes(sourceStatusId)) &&
       !activeIssue.taskType
     ) {
       blockedTargetStatusId.current = targetStatusId;
       blockedReasonRef.current = "taskType";
+      dragTargetStatusId.current = null;
+      setHoverStatusId(null);
+      return;
+    }
+    if (
+      sourceStatusId != null &&
+          targetStatusId === DONE_STATUS_ID &&
+          (actualTimeRequiredAll || actualTimeRequiredStatusIds.includes(sourceStatusId)) &&
+      (activeIssue.actualFixDuration == null || activeIssue.actualFixDuration <= 0)
+    ) {
+      blockedTargetStatusId.current = targetStatusId;
+      blockedReasonRef.current = "actualTime";
       dragTargetStatusId.current = null;
       setHoverStatusId(null);
       return;
@@ -4929,7 +4961,11 @@ function KanbanView({
         // released over a column the rules refuse — say which guard did it
         // (rule refusals are a policy nudge, not a system error → warning toast)
         notify(
-          blockedReason === "taskType" ? t("taskTypeRequired") : t("invalidTransition"),
+          blockedReason === "taskType"
+            ? t("taskTypeRequired")
+            : blockedReason === "actualTime"
+              ? t("actualTimeRequired")
+              : t("invalidTransition"),
           "warning",
         );
         // the preview may already sit in an earlier column → snap it back
@@ -4975,7 +5011,10 @@ function KanbanView({
       // may slip through the preview to the API). Rule refusals → warning
       // toast, anything else → the error toast.
       const refusal = isApiError(e, 422)
-        ? t("taskTypeRequired")
+        ? (targetStatusId === DONE_STATUS_ID && sourceStatusId != null && (actualTimeRequiredAll || actualTimeRequiredStatusIds.includes(sourceStatusId)) &&
+            (issue.actualFixDuration == null || issue.actualFixDuration <= 0)
+            ? t("actualTimeRequired")
+            : t("taskTypeRequired"))
         : isApiError(e, 409)
           ? t("lockedCard")
           : isApiError(e, 400)
@@ -6694,6 +6733,10 @@ function BoardsPageInner() {
   // there ([] = no rule / lookup failed → fail open, the server's 422 is the
   // backstop)
   const [taskTypeGateIds, setTaskTypeGateIds] = useState<number[]>([]);
+  // active require_task_type rule with no status selected → every column gated
+  const [taskTypeRequiredAll, setTaskTypeRequiredAll] = useState(false);
+  const [actualTimeRequiredStatusIds, setActualTimeRequiredStatusIds] = useState<number[]>([]);
+  const [actualTimeRequiredAll, setActualTimeRequiredAll] = useState(false);
   // statuses where a customer may permanently delete (the delete-switch rule,
   // or the entry column when no rule is active) — the board hides "ลบ" elsewhere
   const [customerDeleteStatusIds, setCustomerDeleteStatusIds] = useState<number[]>([]);
@@ -6993,6 +7036,9 @@ function BoardsPageInner() {
         fetchMovePolicy().catch(() => ({
           stepOnly: false,
           requireTaskTypeStatusIds: [] as number[],
+          taskTypeRequiredAll: false,
+          actualTimeRequiredStatusIds: [] as number[],
+          actualTimeRequiredAll: false,
           customerDeleteStatusIds: [] as number[],
           customerEditStatusIds: [] as number[],
           unlockAvailable: false,
@@ -7002,16 +7048,19 @@ function BoardsPageInner() {
         refreshTimers(),
       ]);
       const [lbls, sts, pri, cats, aps, cmps, usr, policy] = results;
-      if (lbls.status === "fulfilled") setLabels(lbls.value.data);
+      if (lbls.status === "fulfilled") setLabels(lbls.value.data.filter((item) => item.isActive));
       if (sts.status === "fulfilled") setStatuses(sts.value.data);
-      if (pri.status === "fulfilled") setPriorities(pri.value.data);
-      if (cats.status === "fulfilled") setCategories(cats.value.data);
-      if (aps.status === "fulfilled") setApps(aps.value.data);
-      if (cmps.status === "fulfilled") setCompanies(cmps.value.data);
-      if (usr.status === "fulfilled") setUsers(usr.value);
+      if (pri.status === "fulfilled") setPriorities(pri.value.data.filter((item) => item.isActive));
+      if (cats.status === "fulfilled") setCategories(cats.value.data.filter((item) => item.isActive));
+      if (aps.status === "fulfilled") setApps(aps.value.data.filter((item) => item.isVisible));
+      if (cmps.status === "fulfilled") setCompanies(cmps.value.data.filter((item) => item.isVisible));
+      if (usr.status === "fulfilled") setUsers(usr.value.filter((item) => item.isActive));
       if (policy.status === "fulfilled") {
         setStepOnlyMoves(policy.value.stepOnly);
         setTaskTypeGateIds(policy.value.requireTaskTypeStatusIds ?? []);
+        setTaskTypeRequiredAll(Boolean(policy.value.taskTypeRequiredAll));
+        setActualTimeRequiredStatusIds(policy.value.actualTimeRequiredStatusIds ?? []);
+        setActualTimeRequiredAll(Boolean(policy.value.actualTimeRequiredAll));
         setCustomerDeleteStatusIds(policy.value.customerDeleteStatusIds ?? []);
         setCustomerEditStatusIds(policy.value.customerEditStatusIds ?? []);
         setUnlockAvailable(Boolean(policy.value.unlockAvailable));
@@ -7573,6 +7622,9 @@ function BoardsPageInner() {
                 roleName={roleName}
                 stepOnlyMoves={stepOnlyMoves}
                 taskTypeGateIds={taskTypeGateIds}
+                taskTypeRequiredAll={taskTypeRequiredAll}
+                actualTimeRequiredStatusIds={actualTimeRequiredStatusIds}
+                actualTimeRequiredAll={actualTimeRequiredAll}
                 customerDeleteStatusIds={customerDeleteStatusIds}
                 customerEditStatusIds={customerEditStatusIds}
                 staleRules={staleRules}

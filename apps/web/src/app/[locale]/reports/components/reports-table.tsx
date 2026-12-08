@@ -836,6 +836,8 @@ export function ReportsTable({
             >
               {r.kind === "expired"
                 ? st("afterExpiry")
+                : r.kind === "cancelled"
+                  ? t("filters.cancelledContract")
                 : r.kind === "buy"
                   ? st("kindBuy")
                   : st("renew")}
