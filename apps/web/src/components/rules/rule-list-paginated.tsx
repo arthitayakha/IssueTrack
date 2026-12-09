@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Box, Chip, IconButton, MenuItem, Select, Switch, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from "@mui/material";
+import { Box, Button, Chip, IconButton, MenuItem, Select, Switch, Tab, Tabs, TextField, Tooltip, Typography, useTheme } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material/styles";
+import AddIcon from "@mui/icons-material/Add";
 import BoltIcon from "@mui/icons-material/Bolt";
 import CheckIcon from "@mui/icons-material/Check";
 import DeleteIcon from "@mui/icons-material/Delete";
@@ -30,6 +31,8 @@ interface Props {
   onToggle: (rule: RuleDto, isActive: boolean) => void;
   onDelete: (id: number) => void;
   onEdit: (rule: RuleDto) => void;
+  /** เปิดป๊อปอัพสร้างกฎ (RuleWizardDialog ที่ RulesPanel ถืออยู่) */
+  onCreate?: () => void;
   canUpdate?: boolean;
 }
 
@@ -71,7 +74,7 @@ const PILL_ROW_TEXT_SX = {
 
 const PILL_VALUE_SX = { ...PILL_ROW_TEXT_SX, fontSize: 14, fontWeight: 600 } as const;
 
-export default function RuleListPaginated({ rules, total, totalPages, page, counts, onQueryChange, onPageChange, onToggle, onDelete, onEdit, canUpdate = true }: Props) {
+export default function RuleListPaginated({ rules, total, totalPages, page, counts, onQueryChange, onPageChange, onToggle, onDelete, onEdit, onCreate, canUpdate = true }: Props) {
   const t = useTranslations("Automation");
   const tWizard = useTranslations("Automation.wizard");
   const theme = useTheme();
@@ -188,6 +191,12 @@ export default function RuleListPaginated({ rules, total, totalPages, page, coun
     );
   }
 
+  /**
+   * แถบควบคุม = sticky อันเดียวในกล่อง scroll ของแท็บ master-data:
+   * ปุ่ม "สร้างกฎ" อยู่ร่วมกับแท็บ/ค้นหา/ตัวกรองที่นี่ (เดิม RulesPanel แยก
+   * sticky `top: 0` อีกชั้น → แถบนี้เลื่อนไปทับปุ่มจนดูเหมือนปุ่มหาย)
+   * มีเพียงรายการด้านล่างเท่านั้นที่เลื่อนผ่านใต้แถบนี้
+   */
   return <Box>
     <Box sx={{ display: "flex", alignItems: "center", gap: 2, pb: 2, flexWrap: "wrap", position: "sticky", top: 0, zIndex: 2, bgcolor: "background.default" }}>
       <Tabs value={statusFilter} onChange={(_, value) => setStatusFilter(value)} sx={{ minWidth: 300 }}>
@@ -198,6 +207,11 @@ export default function RuleListPaginated({ rules, total, totalPages, page, coun
       <TextField size="small" placeholder={t("searchPlaceholder")} value={search} onChange={(event) => setSearch(event.target.value)} sx={{ flex: 1, minWidth: 180 }} inputProps={{ autoComplete: "off", name: "rules-search" }} />
       {pillSelect(categoryFilter, setCategoryFilter, t("allCategories"), RULE_TRIGGER_CATEGORIES.map((item) => ({ key: item.key, label: item.label.th })), t("filterCategory"))}
       {pillSelect(actionFilter, setActionFilter, t("allActions"), RULE_ACTIONS.map((item) => ({ key: item.key, label: item.label.th })), t("filterAction"), actionMenuProps)}
+      {canUpdate && onCreate && (
+        <Button variant="contained" startIcon={<AddIcon />} onClick={onCreate} sx={{ ml: "auto", flexShrink: 0 }}>
+          {t("create")}
+        </Button>
+      )}
     </Box>
     {rules.length === 0 ? (
       <Box sx={{ py: 8, textAlign: "center" }}>

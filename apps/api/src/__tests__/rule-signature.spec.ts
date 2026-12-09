@@ -172,8 +172,12 @@ describe("labelActionConflict", () => {
     conditions: [{ field: "to_status", operator: "=", value: "4" }],
   };
 
-  it("blocks repeating the same label action in the same status", () => {
-    expect(labelActionConflict(base, { ...base, actionConfig: { label: "8" } })).toBe(true);
+  it("allows a different label in the same status (user's ruling: คนละป้ายได้)", () => {
+    expect(labelActionConflict(base, { ...base, actionConfig: { label: "8" } })).toBe(false);
+  });
+
+  it("blocks repeating the SAME label in the same event and status", () => {
+    expect(labelActionConflict(base, { ...base })).toBe(true);
   });
 
   it("allows repeating a label action in another status", () => {
@@ -198,11 +202,29 @@ describe("labelActionConflict", () => {
     ).toBe(false);
   });
 
-  it("still blocks same-trigger label actions when their status scopes overlap", () => {
+  it("allows a global label rule when its event or label differs", () => {
     expect(
       labelActionConflict(base, {
         ...base,
+        conditions: [],
         actionConfig: { label: "8" },
+      }),
+    ).toBe(false);
+    expect(
+      labelActionConflict(base, {
+        ...base,
+        triggerKey: "ma.expired",
+        templateKey: "ma_expired_any",
+        conditions: [],
+        actionConfig: { label: "8" },
+      }),
+    ).toBe(false);
+  });
+
+  it("still blocks the same label across a global and a status scope", () => {
+    expect(
+      labelActionConflict(base, {
+        ...base,
         conditions: [],
       }),
     ).toBe(true);

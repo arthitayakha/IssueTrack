@@ -144,34 +144,16 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
   }
 
   /**
-   * แถวปุ่มหัวแท็บ — ย้ายมาจาก `/master-data` (เดิมเป็น chrome ของ host) เพราะ
-   * ปุ่ม "สร้างกฎ" เปิดป๊อปอัพที่ component นี้ถือ state อยู่
-   * — ปุ่ม "ดูประวัติการทำงาน" ถูกเอาออกตามคำสั่งผู้ใช้ (key i18n
-   * `Automation.history` เก็บไว้ตามกติกา keep-unused-keys)
+   * ปุ่ม "สร้างกฎ" ย้ายเข้าไปอยู่ในแถบ sticky เดียวกับตัวกรองของ `RuleList`
+   * (เดิมแถวนี้ sticky `top: 0` อยู่คนละชั้นกับแถบกรองที่ sticky `top: 0`
+   * เหมือนกัน → พอเลื่อนรายการแถบกรองมาทับจนปุ่มหาย) — เหลือแค่แถบเดียว
+   * ที่ค้างอยู่ขณะที่รายการกฎด้านล่างเลื่อน · states โหลด/ผิดยังใช้ปุ่มนี้
+   * (ไม่ sticky) เพื่อให้สร้างกฎได้ทุกสถานะเหมือนเดิม
    */
-  const header = (
-    <Box
-      sx={{
-        display: "flex",
-        justifyContent: "flex-end",
-        alignItems: "center",
-        mb: 3,
-        // sticky ที่ขอบบนของ scroll box ใน master-data/page.tsx —
-        // เลื่อนรายการแล้วปุ่มยังอยู่ในจอ (พื้นขาวกันเนื้อหาลอดผ่าน)
-        position: "sticky",
-        top: 0,
-        zIndex: 2,
-        bgcolor: "common.white",
-      }}
-    >
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-        {canUpdate && (
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setWizard({})}>
-            {t("create")}
-          </Button>
-        )}
-      </Box>
-    </Box>
+  const createButton = (
+    <Button variant="contained" startIcon={<AddIcon />} onClick={() => setWizard({})}>
+      {t("create")}
+    </Button>
   );
 
   /**
@@ -181,23 +163,31 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
    */
   return (
     <Box>
-      {header}
-
       {loading ? (
-        <Box sx={{ display: "flex", justifyContent: "center", py: 8 }}>
-          <CircularProgress />
+        <Box>
+          {canUpdate && (
+            <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 3 }}>{createButton}</Box>
+          )}
+          <Box sx={{ display: "flex", justifyContent: "center", py: 8 }}>
+            <CircularProgress />
+          </Box>
         </Box>
       ) : error ? (
-        <Alert
-          severity="error"
-          action={
-            <Button color="inherit" size="small" onClick={() => setReloadKey((k) => k + 1)}>
-              {t("retry")}
-            </Button>
-          }
-        >
-          <Typography>{error}</Typography>
-        </Alert>
+        <Box>
+          {canUpdate && (
+            <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 3 }}>{createButton}</Box>
+          )}
+          <Alert
+            severity="error"
+            action={
+              <Button color="inherit" size="small" onClick={() => setReloadKey((k) => k + 1)}>
+                {t("retry")}
+              </Button>
+            }
+          >
+            <Typography>{error}</Typography>
+          </Alert>
+        </Box>
       ) : (
         <RuleList
           rules={rules}

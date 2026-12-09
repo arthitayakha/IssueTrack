@@ -40,6 +40,7 @@ import {
   previewExpiryStatus,
 } from "@/lib/app-expiry";
 import { useNotification } from "@/components/notification";
+import CompanyPicker from "@/components/company-picker";
 
 /** แถวที่กำลังแก้ไข — ส่งมาจากตาราง `/systems` (1 แถว = 1 ช่วงเวลา) */
 export interface EditingRecord {
@@ -272,66 +273,40 @@ export default function AppFormDialog({
           )}
           {/* ชื่อแอป = dropdown ดึงจาก `GET /apps` — เพิ่มใหม่ = เลือกแอปที่จะใส่ข้อมูล ·
               แก้ไข = เปลี่ยนเป็นแอปอื่นได้ (บันทึกแล้วย้ายแถวนั้นไปแอปใหม่) */}
-          <FormControl fullWidth error={!!nameError || appsError}>
-            <InputLabel id="app-name-label">{t("columnApp")}</InputLabel>
-            <Select
-              labelId="app-name-label"
-              value={selectedAppId}
-              label={t("columnApp")}
-              disabled={appsLoading}
-              onChange={(e) => {
-                setSelectedAppId(Number(e.target.value));
-                setNameError(null);
-                setDuplicatePair(false);
-              }}
-            >
-              {/* placeholder ตอนยังไม่เลือก (`value={0}` ต้องมี MenuItem ตรงกัน
-                  ไม่งั้นช่องว่างเปล่าและ MUI เตือน out-of-range) */}
-              <MenuItem value={0} disabled>
-                {t("selectApp")}
-              </MenuItem>
-              {nameOptions.map((option) => (
-                <MenuItem key={option.id} value={option.id}>
-                  {option.name}
-                </MenuItem>
-              ))}
-            </Select>
-            {/* error / ดึงรายการไม่สำเร็จ / ยังไม่มีแอปในระบบ เท่านั้นที่มี
-                ข้อความใต้ช่อง — ปกติเว้นว่างไว้เพื่อให้ช่องไฟเท่ากัน */}
-            {nameHelper && <FormHelperText>{nameHelper}</FormHelperText>}
-          </FormControl>
+          <CompanyPicker
+            label={t("columnApp")}
+            placeholder={t("selectApp")}
+            searchPlaceholder={t("searchAppPlaceholder")}
+            noResultsText={t("pickerNoResults")}
+            error={!!nameError || appsError}
+            helperText={nameHelper}
+            value={selectedAppId || null}
+            options={nameOptions.map((option) => ({ id: option.id, label: option.name }))}
+            onChange={(nextAppId) => {
+              setSelectedAppId(nextAppId ?? 0);
+              setNameError(null);
+              setDuplicatePair(false);
+            }}
+            disabled={appsLoading}
+          />
           {/* บริษัทเดียว — dropdown เลือก 1 รายการ (ไม่ใช่ Autocomplete เลือกหลาย) */}
-          <FormControl fullWidth error={!!error || duplicatePair}>
-            <InputLabel id="app-company-label">{t("columnCompany")}</InputLabel>
-            <Select
-              labelId="app-company-label"
-              value={form.companyId}
-              label={t("columnCompany")}
-              onChange={(e) => {
-                // เปลี่ยนเฉพาะบริษัท — ค่าวันที่/MA ที่พิมพ์ไว้คงตามเดิม
-                setForm({ ...form, companyId: Number(e.target.value) });
-                setError(null);
-                setDuplicatePair(false);
-              }}
-              disabled={companies.length === 0}
-            >
-              {/* placeholder ตอนยังไม่เลือก — ให้ `value={0}` มี MenuItem ตรงกัน
-                  (ไม่งั้นช่องว่างเปล่าดูเหมือนไม่มีอะไรให้เลือก) */}
-              <MenuItem value={0} disabled>
-                {t("selectCompany")}
-              </MenuItem>
-              {companies.map((company) => (
-                <MenuItem key={company.id} value={company.id}>
-                  {company.name}
-                </MenuItem>
-              ))}
-            </Select>
-            {/* error / ยังไม่มีบริษัทในระบบ เท่านั้นที่มีข้อความใต้ช่อง —
-                ปกติเว้นว่างไว้เพื่อให้ช่องไฟทุกช่องเท่ากัน */}
-            {(error || companies.length === 0) && (
-              <FormHelperText>{error ?? t("noCompaniesHint")}</FormHelperText>
-            )}
-          </FormControl>
+          <CompanyPicker
+            label={t("columnCompany")}
+            placeholder={t("selectCompany")}
+            searchPlaceholder={t("searchCompanyPlaceholder")}
+            noResultsText={t("pickerNoResults")}
+            error={!!error || duplicatePair}
+            helperText={error ?? (companies.length === 0 ? t("noCompaniesHint") : undefined)}
+            value={form.companyId || null}
+            options={companies.map((company) => ({ id: company.id, label: company.name }))}
+            onChange={(nextCompanyId) => {
+              // เปลี่ยนเฉพาะบริษัท — ค่าวันที่/MA ที่พิมพ์ไว้คงตามเดิม
+              setForm({ ...form, companyId: nextCompanyId ?? 0 });
+              setError(null);
+              setDuplicatePair(false);
+            }}
+            disabled={companies.length === 0}
+          />
           {/* ชั่วโมง MA ของช่วงนี้ → วางใต้ dropdown บริษัท (บังคับ) */}
           <TextField
             label={t("columnMaHours")}

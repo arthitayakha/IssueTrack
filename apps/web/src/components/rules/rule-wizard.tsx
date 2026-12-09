@@ -13,8 +13,7 @@ import {
   getFieldLabel,
   isActionCompatible,
   isDropdownFieldType,
-  opposingLabelRuleConflict,
-  ruleDestinationStatusIds,
+  labelActionConflict,
   timerActionConflict,
   TIMER_ACTION_KEYS,
   type RuleDto,
@@ -251,28 +250,9 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
     if (key === actionKey) return;
     setActionKey(key);
     setActionConfig({});
-    if (key === "issue.add_label" || key === "issue.remove_label") {
-      const blocked = blockedLabelStatusIds();
-      setSlotValues((previous) => {
-        const next = { ...previous };
-        for (const slot of template?.slots ?? []) {
-          if (slot.field === "to_status" && blocked.has(next[slotKey(triggerKey, templateKey, slot.name)] ?? "")) {
-            delete next[slotKey(triggerKey, templateKey, slot.name)];
-          }
-        }
-        return next;
-      });
-    }
-  }
-
-  function blockedLabelStatusIds(): Set<string> {
-    const blocked = new Set<string>();
-    for (const rule of existingRules) {
-      if (!rule.isActive || rule.id === initialRule?.id) continue;
-      if (rule.actionKey !== "issue.add_label" && rule.actionKey !== "issue.remove_label") continue;
-      for (const statusId of ruleDestinationStatusIds(rule)) blocked.add(statusId);
-    }
-    return blocked;
+    // Do NOT clear the sentence's status here. A different label may be added
+    // in the same status — only an actual duplicate (same event + same label +
+    // same scope) is blocked, by the API and by `blockedLabelIds` below.
   }
 
   // conditions always come from the values typed into the sentence (no advanced mode)
@@ -374,18 +354,27 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
 
   const blockedLabelIds = new Set<string>();
   if (actionKey === "issue.add_label" || actionKey === "issue.remove_label") {
-    const candidate = {
-      triggerKey: triggerKey ?? "",
-      templateKey,
-      actionKey,
-      actionConfig,
-      conditions: builtConditions,
-    };
-    for (const rule of existingRules) {
-      if (!rule.isActive || rule.id === initialRule?.id) continue;
-      if (!opposingLabelRuleConflict(candidate, rule)) continue;
-      const label = String(rule.actionConfig?.label ?? "").trim();
-      if (label) blockedLabelIds.add(label);
+    // Mirror the API's conflict guard for every available label: only the SAME
+    // label on the SAME event + scope is blocked. A different label is a
+    // separate automation and stays selectable even in the same status.
+    for (const label of refs.labels) {
+      const candidate = {
+        triggerKey: triggerKey ?? "",
+        templateKey,
+        actionKey,
+        actionConfig: { ...actionConfig, label: String(label.id) },
+        conditions: builtConditions,
+      };
+      if (
+        existingRules.some(
+          (rule) =>
+            rule.isActive &&
+            rule.id !== initialRule?.id &&
+            labelActionConflict(candidate, rule),
+        )
+      ) {
+        blockedLabelIds.add(String(label.id));
+      }
     }
   }
 
@@ -558,9 +547,9 @@ export default function RuleWizard({ initialRule, onClose, onSaved }: RuleWizard
             templateKey={templateKey}
             slotValues={slotValues}
             refs={refs}
-            blockedStatusIds={actionKey === "issue.add_label" || actionKey === "issue.remove_label"
-              ? blockedLabelStatusIds()
-              : new Set<string>()}
+            // A different label is allowed in the same status — never dim the
+            // sentence's status options for label rules.
+            blockedStatusIds={new Set<string>()}
             onTriggerChange={handleTriggerChange}
             onSlotChange={(slot, value) => setSlotValues((prev) => ({ ...prev, [slot]: value }))}
             onNeedReference={ensureReference}

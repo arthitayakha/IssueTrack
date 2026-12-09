@@ -26,7 +26,9 @@ function buildDoc(input: ActivityLogPdfInput) {
     metaLines: [...input.filterLines, input.generatedLine, ...(input.creatorLine ? [input.creatorLine] : []), input.totalLine],
     keys: ["time", "actor", "role", "type", "action", "detail"],
     headers: [input.labels.time, input.labels.actor, input.labels.role, input.labels.type, input.labels.action, input.labels.detail],
-    widths: [100, 125, 90, 105, 120, "*"],
+    // Keep the metadata columns compact and give the reclaimed width to the
+    // detail column, which is the long-form content of the activity report.
+    widths: [78, 88, 72, 82, 88, 250],
     data: input.rows.map((row) => [
       new Date(row.createdAt).toLocaleString(input.locale, { dateStyle: "short", timeStyle: "medium" }),
       row.actorName ?? "—",

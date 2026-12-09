@@ -50,6 +50,8 @@ interface RuleListProps {
   onDelete: (id: number) => void;
   /** เปิดป๊อปอัพแก้ไขกฎ (RuleWizardDialog ที่ RulesPanel ถืออยู่) แทนการไปหน้า /automation/[id] */
   onEdit: (rule: RuleDto) => void;
+  /** Optional create button (the live host renders its own in the tab header). */
+  onCreate?: () => void;
   /**
    * `false` = view-only seat (`automation.view` without `automation.update`):
    * rows still render, but the enable/disable switch, edit and delete controls

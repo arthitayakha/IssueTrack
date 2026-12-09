@@ -62,6 +62,26 @@ import {
 } from "./components/report-columns";
 import type { ColumnPrefs, ColumnPrefsByView } from "./components/report-columns";
 import { exportReportPdf } from "@/lib/report-pdf";
+
+/** Fixed PDF column order for the approved issue-report layout. */
+const ISSUE_PDF_KEYS = [
+  "index",
+  "receivedAt",
+  "reporter",
+  "assignee",
+  "title",
+  "app",
+  "description",
+  "analysis",
+  "resolution",
+  "operators",
+  "workStarted",
+  "workEnded",
+  "duration",
+  "enteredTime",
+  "status",
+  "company",
+] as const;
 // วันที่สัญญา (`YYYY-MM-DD`) — ห้าม `new Date()` ตรง ๆ (เพี้ยนใน timezone ติดลบ)
 import { formatDay } from "@/lib/app-expiry";
 import { ReportsToolbar } from "./components/reports-toolbar";
@@ -1103,17 +1123,19 @@ function ReportsScreen() {
    * "รายการที่ตัด" detail (the rows you expand on screen) rides the same way.
    */
   const buildExportWithDetail = useCallback(
-    async (all: ReportRows[]): Promise<CsvMatrix> => {
+    async (all: ReportRows[], includeAllAssigneeDetail = false): Promise<CsvMatrix> => {
       if (view === "company") return buildCompanyExportWithDetail(all);
       const summary = buildExport(all);
       if (view !== "assignee") return summary;
 
       // display order (as the on-screen table shows), not registry order
       const detailByKey = new Map(detailExportCols().map((c) => [c.key, c]));
-      const detailCols = detailColumns
-        .filter((c) => !detailHidden.has(c.key))
-        .map((c) => detailByKey.get(c.key))
-        .filter((c): c is ExportCol<IssueRow> => c !== undefined);
+      const detailCols = includeAllAssigneeDetail
+        ? detailExportCols()
+        : detailColumns
+            .filter((c) => !detailHidden.has(c.key))
+            .map((c) => detailByKey.get(c.key))
+            .filter((c): c is ExportCol<IssueRow> => c !== undefined);
       // every detail column hidden = nothing to splice under the summaries
       if (detailCols.length === 0) return summary;
       const summaryKeySet = new Set(summary.keys);
@@ -1219,7 +1241,19 @@ function ReportsScreen() {
     setExportError(null);
     try {
       const all = await loadAllRows();
-      const { keys, headers, data, summaryRows } = await buildExportWithDetail(all);
+      const exported = await buildExportWithDetail(all, view === "assignee");
+      let { keys, headers, data, summaryRows } = exported;
+
+      // The issue PDF follows the approved fixed print template. The screen
+      // and CSV continue to use the user's visible column preferences.
+      if (view === "issues") {
+        const sourceIndex = new Map(keys.map((key, index) => [key, index]));
+        const fixedKeys = ISSUE_PDF_KEYS.filter((key) => sourceIndex.has(key));
+        keys = [...fixedKeys];
+        headers = fixedKeys.map((key) => headers[sourceIndex.get(key)!]);
+        data = data.map((row) => fixedKeys.map((key) => row[sourceIndex.get(key)!]));
+        summaryRows = undefined;
+      }
       const stamp = new Date().toISOString().slice(0, 10);
       await exportReportPdf({
         view,

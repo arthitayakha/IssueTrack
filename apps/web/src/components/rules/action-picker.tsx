@@ -49,12 +49,28 @@ export default function ActionPicker({
   const t = useTranslations("Automation.wizard");
   const theme = useTheme();
 
+  function hasAvailableConfigOptions(action: ReturnType<typeof getActionByKey>): boolean {
+    if (!action?.configSchema) return true;
+    const labelConfig = Object.entries(action.configSchema).find(
+      ([key, schema]) => key === "label" && schema.type === "label",
+    );
+    if (!labelConfig || refs.labels.length === 0) return true;
+    if (preserveSelectedAction && action.key === actionKey && actionConfig.label) return true;
+    return refs.labels.some((label) => !blockedLabelIds.has(String(label.id)));
+  }
+
+  function isActionAvailable(action: { key: string; configSchema?: Record<string, ParamSchema> }): boolean {
+    return hasAvailableConfigOptions(action as ReturnType<typeof getActionByKey>);
+  }
+
   // a category is only offered when at least one action works for this trigger
   // (e.g. the time tab disappears while its actions are still parked)
   const categories = RULE_ACTION_CATEGORIES.filter(
     (cat) =>
       getPickerActions(triggerKey, cat.key, templateKey).some(
-        (action) => !blockedActionKeys.has(action.key) || action.key === actionKey,
+        (action) =>
+          isActionAvailable(action) &&
+          (!blockedActionKeys.has(action.key) || action.key === actionKey),
       ) ||
       (preserveSelectedAction && getActionByKey(actionKey ?? "")?.category === cat.key),
   );
@@ -75,7 +91,9 @@ export default function ActionPicker({
     : (categories[0]?.key ?? "");
   // only what the engine can actually run for this trigger; sensible ones first
   const actions = getPickerActions(triggerKey, activeCategory, templateKey).filter(
-    (action) => !blockedActionKeys.has(action.key) || action.key === actionKey,
+    (action) =>
+      isActionAvailable(action) &&
+      (!blockedActionKeys.has(action.key) || action.key === actionKey),
   );
   const selectedLegacyAction = preserveSelectedAction ? getActionByKey(actionKey ?? "") : undefined;
   if (

@@ -52,6 +52,7 @@ import HistoryIcon from "@mui/icons-material/History";
 import BusinessIcon from "@mui/icons-material/Business";
 import FilterListIcon from "@mui/icons-material/FilterList";
 import DashboardLayout from "@/components/dashboard/dashboard-layout";
+import CompanyPicker from "@/components/company-picker";
 import DataTable, { DataTableHead, DataTableBody, DataTableRow, DataTableCell } from "@/components/data-table";
 import RequirePermission from "@/components/require-permission";
 import { useAuthStore } from "@/lib/auth-store";
@@ -1368,33 +1369,28 @@ export default function UsersPage() {
               {/* ลูกค้าต้องเลือกบริษัท — `users.company_id` คือตัวรู้ว่าคนนี้เป็นคน
                  ของบริษัทไหน บทบาทอื่นไม่โชว์ช่องนี้เลย (ค่าถูกบังคับเป็น null) */}
               {isCustomerRole && (
-                <FormControl fullWidth error={!!companyError}>
-                  <InputLabel>{t("columnCompany")}</InputLabel>
-                  <Select
-                    value={form.companyId ?? ""}
+                <Box>
+                  {/* จงใจโชว์ครบทุกบริษัทรวมที่ถูกปิดสถานะ — กันเคสลูกค้าผูกอยู่กับ
+                      บริษัทที่ admin เพิ่ง toggle ปิด แล้ว dropdown โชว์ช่องว่างทั้งที่มีค่า */}
+                  <CompanyPicker
                     label={t("columnCompany")}
-                    onChange={(e) => {
-                      setForm({ ...form, companyId: e.target.value ? Number(e.target.value) : null });
+                    placeholder={t("selectCompany")}
+                    searchPlaceholder={t("searchCompanyPlaceholder")}
+                    noResultsText={t("pickerNoResults")}
+                    error={!!companyError}
+                    value={form.companyId}
+                    options={(companies ?? []).map((company) => ({ id: company.id, label: company.name }))}
+                    onChange={(nextCompanyId) => {
+                      setForm({ ...form, companyId: nextCompanyId });
                       setCompanyError(null);
                     }}
-                  >
-                    <MenuItem value="" disabled>
-                      <em>{t("selectCompany")}</em>
-                    </MenuItem>
-                    {/* จงใจโชว์ครบทุกบริษัทรวมที่ถูกปิดสถานะ — กันเคสลูกค้าผูกอยู่กับ
-                        บริษัทที่ admin เพิ่ง toggle ปิด แล้ว dropdown โชว์ช่องว่างทั้งที่มีค่า */}
-                    {(companies ?? []).map((company) => (
-                      <MenuItem key={company.id} value={company.id}>
-                        {company.name}
-                      </MenuItem>
-                    ))}
-                  </Select>
+                  />
                   {companyError && (
                     <Typography variant="caption" color="error" sx={{ mt: 0.5, ml: 1.75 }}>
                       {companyError}
                     </Typography>
                   )}
-                </FormControl>
+                </Box>
               )}
               {form.roleId !== null && availablePositions.length > 0 && (
                 <FormControl fullWidth>

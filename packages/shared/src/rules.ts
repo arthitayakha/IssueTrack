@@ -1095,25 +1095,41 @@ export function opposingLabelRuleConflict(a: RuleSignatureInput, b: RuleSignatur
     (a.actionKey === "issue.add_label" && b.actionKey === "issue.remove_label") ||
     (a.actionKey === "issue.remove_label" && b.actionKey === "issue.add_label");
   if (!opposingActions) return false;
-  if (String(a.actionConfig?.label ?? "") !== String(b.actionConfig?.label ?? "")) return false;
+  if (labelOf(a) !== labelOf(b)) return false;
 
   return ruleDestinationStatusesOverlap(a, b);
 }
 
-/** Whether two label actions overlap in at least one applicable status. */
+/** The configured label id, normalised so " 7 " and 7 compare equal. */
+function labelOf(rule: Pick<RuleSignatureInput, "actionConfig">): string {
+  return String(rule.actionConfig?.label ?? "").trim();
+}
+
+/**
+ * Whether two label actions overlap in at least one applicable status.
+ *
+ * A rule with NO destination status applies globally — it overlaps one that
+ * names a status, but two global rules are only considered overlapping when
+ * their other conditions agree (so different events / conditions stay free).
+ */
 export function ruleDestinationStatusesOverlap(
   a: Pick<RuleSignatureInput, "conditions">,
   b: Pick<RuleSignatureInput, "conditions">,
 ): boolean {
   const aStatuses = ruleDestinationStatusIds(a);
   const bStatuses = ruleDestinationStatusIds(b);
-  // No destination status means the rule applies globally.
+  if (aStatuses.size === 0 && bStatuses.size === 0) return true;
   if (aStatuses.size === 0 || bStatuses.size === 0) return true;
   for (const statusId of aStatuses) if (bStatuses.has(statusId)) return true;
   return false;
 }
 
-/** Same-status label actions cannot be repeated, even with another label. */
+/**
+ * Two label rules are the same action only when they touch the SAME label.
+ * A different label is a different piece of automation and may coexist even
+ * inside the same status / on the same event — the user's ruling: "คนละป้าย
+ * ได้" (opposite actions on the same label are still rejected, see below).
+ */
 export function labelActionConflict(a: RuleSignatureInput, b: RuleSignatureInput): boolean {
   const labelActions = new Set(["issue.add_label", "issue.remove_label"]);
   if (!labelActions.has(a.actionKey) || !labelActions.has(b.actionKey)) return false;
@@ -1121,9 +1137,11 @@ export function labelActionConflict(a: RuleSignatureInput, b: RuleSignatureInput
   // example, an MA event can add its label globally while a card-moved event
   // adds another label for a particular destination status.
   if (a.triggerKey !== b.triggerKey) return false;
+  if (labelOf(a) !== labelOf(b)) return false;
   if (!ruleDestinationStatusesOverlap(a, b)) return false;
-  if (a.actionKey === b.actionKey) return true;
-  return opposingLabelRuleConflict(a, b);
+  // Same event + same label + overlapping status: add/add or add/remove are
+  // both a conflict (one add/remove pair per label per scope).
+  return true;
 }
 
 /** `null` / `undefined` / `3` / `" 3 "` all reduce to the same comparable text. */

@@ -140,23 +140,37 @@ export default function TriggerPicker({
 
     const inlineInput = (slotName: string, type: RuleFieldType) => {
       const id = slotKey(tk.key, tp.key, slotName);
+      const isDropdown = optionsFor(type) !== null;
       return (
         <Box
           key={`${tp.key}-${slotName}`}
-          onMouseDown={() => {
+          onMouseDown={(event) => {
+            if (isDropdown) {
+              event.stopPropagation();
+              return;
+            }
             // MUI Select opens on mousedown — activate the row right then, so the
             // pick that follows never runs against a row that is still inactive
-            onTriggerChange(tk.key, tp.key);
+            if (!isDropdown) onTriggerChange(tk.key, tp.key);
           }}
           onClick={(e) => {
             // picking a value must never reach the row handler with a stale selection
             e.stopPropagation();
-            // no-op when this row is already active, so values are kept
-            onTriggerChange(tk.key, tp.key);
+            if (!isDropdown) onTriggerChange(tk.key, tp.key);
           }}
           sx={{ display: "inline-flex", verticalAlign: "middle", mx: 0.75 }}
         >
-          {renderValueInput(type, slotValues[id] ?? "", (next) => onSlotChange(id, next), true, undefined, true)}
+          {renderValueInput(
+            type,
+            slotValues[id] ?? "",
+            (next) => {
+              if (isDropdown) onTriggerChange(tk.key, tp.key);
+              onSlotChange(id, next);
+            },
+            true,
+            undefined,
+            true,
+          )}
         </Box>
       );
     };

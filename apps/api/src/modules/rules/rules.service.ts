@@ -11,7 +11,6 @@ import {
   isActionCompatible,
   getActionByKey,
   labelActionConflict,
-  opposingLabelRuleConflict,
   timerActionConflict,
   ruleSignature,
   UNIQUE_ACTIVE_ACTIONS,

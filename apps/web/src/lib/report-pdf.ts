@@ -39,25 +39,26 @@ const VFS_BOLD = "Sarabun-Bold.ttf";
  * with an even white gutter on both sides (matching the on-screen report).
  */
 export const REPORT_PAGE_MARGIN: [number, number, number, number] = [24, 28, 24, 28];
-/** The printable width is the page width minus the HORIZONTAL margins, not the vertical ones. */
-export const REPORT_CONTENT_WIDTH = 841.89 - REPORT_PAGE_MARGIN[1] - REPORT_PAGE_MARGIN[3];
+/** The printable width is the page width minus the actual left/right margins. */
+export const REPORT_CONTENT_WIDTH = 841.89 - REPORT_PAGE_MARGIN[0] - REPORT_PAGE_MARGIN[2];
 /**
- * The table is deliberately NARROWER than the printable box: pdfmake clips a
- * table that ends exactly on the content boundary flush to the page edge,
- * which is why the right margin used to disappear while the left stayed.
- * The extra inset on the right leaves a visible white gutter there. The navy
- * separator line still spans the full content width — only the table is inset.
+ * Keep the table inside the report frame used by the reference PDF. The
+ * inset is shared by every exporter so long detail columns cannot run into
+ * the page edge.
  */
 export const REPORT_TABLE_INSET = 12;
 export const REPORT_TABLE_WIDTH = REPORT_CONTENT_WIDTH - REPORT_TABLE_INSET * 2;
 export const REPORT_TITLE_FONT_SIZE = 13;
 export const REPORT_META_FONT_SIZE = 7.5;
-export const REPORT_BODY_FONT_SIZE = 8.5;
+export const REPORT_BODY_FONT_SIZE = 9.5;
 export const REPORT_FOOTER_FONT_SIZE = 7;
 
 /** Keep text density consistent across every PDF exporter. */
 export function reportFontSize(columnCount: number): number {
-  return columnCount >= 16 ? 6.5 : columnCount >= 10 ? 7.5 : REPORT_BODY_FONT_SIZE;
+  // Keep every PDF readable and visually consistent. The table width is
+  // fixed independently; long values wrap inside their cells.
+  void columnCount;
+  return REPORT_BODY_FONT_SIZE;
 }
 
 /**
@@ -136,24 +137,53 @@ const COLUMN_WIDTHS: Record<ReportView, Record<string, number>> = {
 };
 
 /**
- * Keep every report table inside the printable A4 landscape content box,
- * inset from the right edge by REPORT_TABLE_GUTTER so the last column is
- * never clipped (pdfmake draws a table that ends exactly on the content
- * boundary right up to the page edge, eating the right margin).
+ * Fixed print template for the issue report. This intentionally does not
+ * mirror the screen's hide/reorder preferences: the PDF must stay consistent
+ * with the approved report format.
+ */
+const ISSUE_PDF_COLUMN_WIDTHS: Record<string, number> = {
+  index: 22,
+  receivedAt: 48,
+  reporter: 50,
+  assignee: 50,
+  title: 60,
+  app: 42,
+  description: 58,
+  analysis: 58,
+  resolution: 58,
+  operators: 52,
+  workStarted: 50,
+  workEnded: 50,
+  duration: 42,
+  enteredTime: 42,
+  status: 48,
+  company: 55,
+};
+
+/**
+ * Keep every report table inside the printable A4 landscape content box and
+ * within the shared reference frame.
  */
 const DEFAULT_REPORT_COLUMN_WIDTH = 60;
+const REPORT_CELL_HORIZONTAL_PADDING = 6;
 
 export function fitReportWidths(widths: Array<number | string>): number[] {
   const numericWidths = widths.map((width) =>
     typeof width === "number" ? width : DEFAULT_REPORT_COLUMN_WIDTH,
   );
   const numericTotal = numericWidths.reduce((sum, width) => sum + width, 0);
-  const scale = REPORT_TABLE_WIDTH / numericTotal;
+  // pdfmake adds cell padding outside the declared column widths. Reserve
+  // that space up front or the table grows past the right frame edge.
+  const availableWidth = Math.max(
+    1,
+    REPORT_TABLE_WIDTH - numericWidths.length * REPORT_CELL_HORIZONTAL_PADDING,
+  );
+  const scale = availableWidth / numericTotal;
   const fitted = numericWidths.map((width) => Math.max(1, Math.round(width * scale * 100) / 100));
-  const roundingDifference = REPORT_TABLE_WIDTH - fitted.reduce((sum, width) => sum + width, 0);
+  const roundingDifference = availableWidth - fitted.reduce((sum, width) => sum + width, 0);
 
-  // Put the rounding remainder on the final column so the table edge lands
-  // exactly on the right content boundary instead of accumulating drift.
+  // Put the rounding remainder on the final column so the content widths
+  // land exactly inside the frame after padding is added.
   if (fitted.length > 0) fitted[fitted.length - 1] += roundingDifference;
   return fitted;
 }
@@ -192,8 +222,8 @@ export function createReportTableLayout(
     },
     paddingLeft: () => 3,
     paddingRight: () => 3,
-    paddingTop: () => 2,
-    paddingBottom: () => 2,
+    paddingTop: () => 3,
+    paddingBottom: () => 3,
   };
 }
 
@@ -232,6 +262,16 @@ export interface StandardReportPdfInput {
 }
 
 /**
+ * pdfmake can widen a column when a cell contains one long unbroken token
+ * (email addresses, URLs, IDs, or Thai text without spaces). Add invisible
+ * break opportunities so the declared table width remains authoritative.
+ */
+function addSoftBreaks(value: string): string {
+  const SOFT_BREAK = "\u200b";
+  return value.replace(/([^\s]{12})(?=[^\s])/g, `$1${SOFT_BREAK}`);
+}
+
+/**
  * Single PDF layout contract used by every report exporter. Report-specific
  * code supplies only its columns and values; all visual decisions stay here.
  */
@@ -260,13 +300,13 @@ export function buildStandardReportPdfDoc(
     return wrap ? "cellWrap" : "cell";
   };
   const head: TableCell[] = input.headers.map((text, col) => ({
-    text,
+    text: addSoftBreaks(text),
     style: "head",
     alignment: numeric[col] ? "right" : "left",
   }));
   const body: TableCell[][] = input.data.map((row, rowIndex) =>
     row.map((value, col) => ({
-      text: String(value),
+      text: addSoftBreaks(String(value)),
       style: cellStyle(col, summary.has(rowIndex)),
       alignment: numeric[col] ? "right" : "left",
     })),
@@ -323,6 +363,7 @@ export function buildStandardReportPdfDoc(
           widths: fitReportWidths(input.widths),
           body: [head, ...body],
           dontBreakRows: true,
+          keepWithHeaderRows: 1,
         },
         layout: createReportTableLayout((row) => summary.has(row)),
         margin: [REPORT_TABLE_INSET, 0, REPORT_TABLE_INSET, 0],
@@ -349,7 +390,10 @@ export function buildReportPdfDoc(input: ReportPdfInput): TDocumentDefinitions {
     keys: input.keys,
     headers: input.headers,
     data: input.data,
-    widths: input.keys.map((key) => COLUMN_WIDTHS[input.view][key] ?? "*"),
+    widths:
+      input.view === "issues"
+        ? input.keys.map((key) => ISSUE_PDF_COLUMN_WIDTHS[key] ?? DEFAULT_REPORT_COLUMN_WIDTH)
+        : input.keys.map((key) => COLUMN_WIDTHS[input.view][key] ?? "*"),
     summaryRows: input.summaryRows,
     fontSize: reportFontSize(input.keys.length),
   });
