@@ -764,7 +764,8 @@ export async function fetchMembers(): Promise<BoardMember[]> {
 export interface Category {
   id: number;
   name: string;
-  isActive: boolean;
+  /** API uses `isVisible` (categories.service.ts), not `isActive`. */
+  isVisible: boolean;
   issueCount: number;
 }
 

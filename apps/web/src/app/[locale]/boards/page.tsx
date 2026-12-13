@@ -5794,6 +5794,8 @@ function FolderView({
   refreshVersion,
   toolbar,
   customerEditStatusIds,
+  metadataReady,
+  onRetryMetadata,
 }: {
   statuses: IssueStatus[];
   labels: Label[];
@@ -5801,6 +5803,16 @@ function FolderView({
   apps: App[];
   categories: Category[];
   priorities: IssuePriority[];
+  /**
+   * True once `loadMeta()` has finished — even if every request failed. Used
+   * to tell "metadata is empty because the load failed" (show a retry button)
+   * apart from "metadata loaded, but no rows match the filters" (noResults).
+   * Without this the folder view showed "ไม่พบรายการ" for a failed token,
+   * which read as "there are no issues" while the board looked fine (it never
+   * needs `apps`).
+   */
+  metadataReady: boolean;
+  onRetryMetadata: () => void;
   /**
    * Current drill path + its setter — **owned by `BoardsPageInner`**, because
    * the breadcrumb that mirrors it renders up in the Navbar header. The folder
@@ -5894,7 +5906,12 @@ function FolderView({
     query.drill.noApp ||
     query.drill.noCategory ||
     query.drill.noPriority ||
-    Boolean(query.drill.createdFrom || query.drill.createdTo);
+    Boolean(query.drill.createdFrom || query.drill.createdTo) ||
+    Boolean(query.dateRange.from || query.dateRange.to) ||
+    query.stale ||
+    query.maDepleted ||
+    query.maExpired ||
+    query.expiring;
 
   /**
    * The drill path becomes ordinary `/issues` filters — the same params the
@@ -6085,7 +6102,39 @@ function FolderView({
       folders.push({ id: -1, name: t("folderNoStatus"), color: theme.palette.text.disabled, count: countOf(-1) });
     }
   }
+  /* Fail-open: when metadata is missing (e.g. `fetchCategories()` was denied
+     on this seat) the grouped counts still name the real buckets. Synthesise a
+     tile for each such key so the drill-down never dead-ends at "ไม่พบรายการ"
+     — the raw id is a usable label until the metadata retry succeeds. */
+  const knownIds = new Set(folders.map((f) => String(f.id)));
+  Object.keys(counts)
+    .filter((key) => key !== "-1" && !key.startsWith("x:") && !knownIds.has(key))
+    .forEach((key) => {
+      const count = counts[key] ?? 0;
+      if (count <= 0) return;
+      const id = Number(key);
+      folders.push({
+        id: Number.isInteger(id) ? id : key,
+        name: `#${key}`,
+        color: theme.palette.text.secondary,
+        count,
+      });
+    });
+  /* Some metadata rows exist but carry zero issues. When there is NO filter
+     (the normal "just toggled in" case) show them anyway — that is a browsable
+     folder, not an empty result. Only hide zero-count tiles when the user has
+     actually narrowed the list, so the alert stays truthful. */
   const visibleFolders = hasActiveFilters ? folders.filter((f) => f.count > 0) : folders;
+  /* The metadata source for THIS level — used to distinguish a genuine "no
+     matches" from "the lookup failed and the tiles never had names". */
+  const metadataSourceEmpty =
+    level === 1
+      ? apps.length === 0
+      : level === 2
+        ? categories.length === 0
+        : level === 3
+          ? priorities.length === 0
+          : statuses.length === 0;
 
   /* Level 5: the cards are ALREADY the server's current page. A new path,
      filter or criterion changes `cardKey`, so the keyed state above starts
@@ -6195,6 +6244,18 @@ function FolderView({
               </Paper>
             ))}
           </Box>
+        ) : metadataReady && metadataSourceEmpty ? (
+          <Alert
+            severity="warning"
+            sx={{ mt: 2 }}
+            action={
+              <Button color="inherit" size="small" onClick={onRetryMetadata}>
+                {t("errorRetry")}
+              </Button>
+            }
+          >
+            {t("loadFailed")}
+          </Alert>
         ) : (
           <Alert severity="info" sx={{ mt: 2 }}>
             {t("filter.noResults")}
@@ -6902,6 +6963,12 @@ function BoardsPageInner() {
     [notify],
   );
   const [loading, setLoading] = useState(false);
+  /**
+   * `loadMeta()` has completed at least once. The folder view needs this to
+   * tell "metadata is empty because the load failed" (show retry) from
+   * "metadata loaded but nothing matches the filters" (noResults).
+   */
+  const [metadataReady, setMetadataReady] = useState(false);
   // `?issue=<id>` comes from a notification deep link and opens one card's
   // detail dialog directly, whichever view (table/kanban) is active
   const issueParamRaw = searchParams.get("issue");
@@ -7051,7 +7118,7 @@ function BoardsPageInner() {
       if (lbls.status === "fulfilled") setLabels(lbls.value.data.filter((item) => item.isActive));
       if (sts.status === "fulfilled") setStatuses(sts.value.data);
       if (pri.status === "fulfilled") setPriorities(pri.value.data.filter((item) => item.isActive));
-      if (cats.status === "fulfilled") setCategories(cats.value.data.filter((item) => item.isActive));
+      if (cats.status === "fulfilled") setCategories(cats.value.data.filter((item) => item.isVisible));
       if (aps.status === "fulfilled") setApps(aps.value.data.filter((item) => item.isVisible));
       if (cmps.status === "fulfilled") setCompanies(cmps.value.data.filter((item) => item.isVisible));
       if (usr.status === "fulfilled") setUsers(usr.value.filter((item) => item.isActive));
@@ -7074,6 +7141,7 @@ function BoardsPageInner() {
     } catch (e) {
       fail(getErrorMessage(e, t("loadFailed")));
     } finally {
+      setMetadataReady(true);
       if (showLoading) setLoading(false);
     }
   }, [refreshTimers, fail, t]);
@@ -7595,6 +7663,8 @@ function BoardsPageInner() {
                 refreshVersion={dataVersion}
                 toolbar={toolbar}
                 customerEditStatusIds={customerEditStatusIds}
+                metadataReady={metadataReady}
+                onRetryMetadata={() => void loadMeta()}
               />
             ) : isBoardView ? (
               <KanbanView
