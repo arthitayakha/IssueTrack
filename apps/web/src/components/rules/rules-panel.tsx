@@ -200,6 +200,7 @@ export default function RulesPanel({ canUpdate }: RulesPanelProps) {
           onToggle={handleToggle}
           onDelete={handleDelete}
           onEdit={(rule) => setWizard({ rule })}
+          onCreate={() => setWizard({})}
           canUpdate={canUpdate}
         />
       )}
