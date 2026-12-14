@@ -290,6 +290,8 @@ export default function UsersPage() {
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
+  /** ค่าตั้งต้นตอนเปิด dialog — ใช้เทียบว่า "แก้ไขแล้ว" หรือยัง (ปุ่มบันทึกเทาจนกว่าแก้) */
+  const [userOriginal, setUserOriginal] = useState("");
   const [form, setForm] = useState({
     email: "",
     name: "",
@@ -303,11 +305,13 @@ export default function UsersPage() {
   const [companyError, setCompanyError] = useState<string | null>(null);
   const [positionDialogOpen, setPositionDialogOpen] = useState(false);
   const [editingPosition, setEditingPosition] = useState<Position | null>(null);
+  const [positionOriginal, setPositionOriginal] = useState("");
   const [positionForm, setPositionForm] = useState({ name: "", roleId: null as number | null, permissions: [] as string[] });
   /** False while an edit dialog is still fetching its real permission set. */
   const [positionPermsReady, setPositionPermsReady] = useState(true);
   const [roleDialogOpen, setRoleDialogOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<Role | null>(null);
+  const [roleOriginal, setRoleOriginal] = useState("");
   const [roleForm, setRoleForm] = useState({ name: "" });
   const [warningPosition, setWarningPosition] = useState<Position | null>(null);
   const [warningUsers, setWarningUsers] = useState<PositionUser[]>([]);
@@ -573,6 +577,7 @@ export default function UsersPage() {
 
   function openAdd() {
     setEditingUser(null);
+    setUserOriginal("");
     setForm({
       email: "",
       name: "",
@@ -586,6 +591,11 @@ export default function UsersPage() {
     setDialogOpen(true);
   }
 
+  /** snapshot ของฟอร์มผู้ใช้ (ไม่รวมรหัสผ่าน — ช่องนั้นว่างเสมอตอนเปิด) */
+  function formSnapshot(): string {
+    return [form.email, form.name, form.phone, String(form.roleId), String(form.positionId), String(form.companyId)].join("|");
+  }
+
   function openEdit(user: User) {
     setEditingUser(user);
     setForm({
@@ -597,15 +607,20 @@ export default function UsersPage() {
       companyId: user.companyId,
       password: "",
     });
+    setUserOriginal(
+      [user.email, user.name, user.phone ?? "", String(user.roleId), String(user.positionId), String(user.companyId)].join("|"),
+    );
     setCompanyError(null);
     setDialogOpen(true);
   }
 
+  // บริษัทเป็นข้อมูลของ "ลูกค้า" เท่านั้น — เทียบด้วยชื่อบทบาท (ไม่ใช่เลข id)
+  // เหมือนที่หน้าบอร์ดเช็ก `roleName === "programmer"` — ใช้ร่วมกันระหว่าง
+  // guard ใน handleSave กับ disabled ของปุ่ม "บันทึก" (ฟอร์มยังไม่กรอก = เทา)
+  const isCustomerRole =
+    rolesAll?.find((r) => r.id === form.roleId)?.name === "customer";
+
   async function handleSave() {
-    // บริษัทเป็นข้อมูลของ "ลูกค้า" เท่านั้น — เทียบด้วยชื่อบทบาท (ไม่ใช่เลข id)
-    // เหมือนที่หน้าบอร์ดเช็ก `roleName === "programmer"`
-    const isCustomerRole =
-      rolesAll?.find((r) => r.id === form.roleId)?.name === "customer";
     if (isCustomerRole && !form.companyId) {
       setCompanyError(t("companyRequired"));
       return;
@@ -661,6 +676,7 @@ export default function UsersPage() {
 
   function openAddPosition() {
     setEditingPosition(null);
+    setPositionOriginal("");
     setPositionForm({ name: "", roleId: null, permissions: [...permissionsForRole("customer")] });
     // new position: whatever is ticked from the start IS the set we send
     setPositionPermsReady(true);
@@ -687,6 +703,9 @@ export default function UsersPage() {
         token,
       );
       setPositionForm((prev) => ({ ...prev, permissions: data.permissions }));
+      setPositionOriginal(
+        [position.name, String(position.roleId), [...data.permissions].sort().join(",")].join("|"),
+      );
       setPositionPermsReady(true);
     } catch {
       // leave the save button disabled — a silent fallback would now revoke
@@ -824,12 +843,14 @@ export default function UsersPage() {
 
   function openAddRole() {
     setEditingRole(null);
+    setRoleOriginal("");
     setRoleForm({ name: "" });
     setRoleDialogOpen(true);
   }
 
   function openEditRole(role: Role) {
     setEditingRole(role);
+    setRoleOriginal(role.name);
     setRoleForm({ name: role.name });
     setRoleDialogOpen(true);
   }
@@ -944,9 +965,6 @@ export default function UsersPage() {
   };
   const tabs = tabContents.map((content) => ({ label: tabLabels[content], content }));
 
-  // "ลูกค้า" ตัวเดียวที่ฟอร์มผู้ใช้โชว์ dropdown บริษัท — เทียบด้วยชื่อบทบาท
-  // (ไม่ใช่เลข id) แบบเดียวกับที่หน้าบอร์ดเช็ก `roleName === "programmer"`
-  const isCustomerRole = rolesAll?.find((r) => r.id === form.roleId)?.name === "customer";
   const availablePositions = (positionsAll ?? []).filter(
     (position) => position.isActive && position.roleId === form.roleId,
   );
@@ -1419,7 +1437,17 @@ export default function UsersPage() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setDialogOpen(false)}>{t("cancel")}</Button>
-            <Button variant="contained" onClick={handleSave}>
+            <Button
+              variant="contained"
+              onClick={handleSave}
+              disabled={
+                !form.name.trim() ||
+                !form.email.trim() ||
+                (!editingUser && !form.password.trim()) ||
+                (isCustomerRole && !form.companyId) ||
+                (!!editingUser && formSnapshot() === userOriginal)
+              }
+            >
               {t("save")}
             </Button>
           </DialogActions>
@@ -1592,7 +1620,12 @@ export default function UsersPage() {
             <Button
               variant="contained"
               onClick={handleSavePosition}
-              disabled={!positionPermsReady}
+              disabled={
+                !positionPermsReady ||
+                !positionForm.name.trim() ||
+                (!!editingPosition &&
+                  [positionForm.name, String(positionForm.roleId), [...positionForm.permissions].sort().join(",")].join("|") === positionOriginal)
+              }
             >
               {positionPermsReady ? t("save") : <CircularProgress size={18} />}
             </Button>
@@ -1614,7 +1647,11 @@ export default function UsersPage() {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setRoleDialogOpen(false)}>{t("cancel")}</Button>
-            <Button variant="contained" onClick={handleSaveRole}>
+            <Button
+              variant="contained"
+              onClick={handleSaveRole}
+              disabled={!roleForm.name.trim() || (!!editingRole && roleForm.name === roleOriginal)}
+            >
               {t("save")}
             </Button>
           </DialogActions>

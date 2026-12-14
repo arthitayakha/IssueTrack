@@ -388,14 +388,18 @@ export default function SettingsPage() {
   // ฟอร์มแอปแท็บนี้ = **ชื่อล้วน** (เหมือนแท็บบริษัท/หมวดหมู่) — รายละเอียด
   // คู่ แอป×บริษัท (บริษัท/วันที่/MA) อยู่ที่หน้า `/systems` คนเดียว
   const [appForm, setAppForm] = useState({ name: "" });
+  /** ค่าตั้งต้นตอนเปิด dialog — ใช้เทียบว่าแก้ไขแล้วหรือยัง (ปุ่มบันทึกเทาจนกว่าแก้) */
+  const [appOriginal, setAppOriginal] = useState("");
 
   const [companyDialogOpen, setCompanyDialogOpen] = useState(false);
   const [editingCompany, setEditingCompany] = useState<Company | null>(null);
   const [companyForm, setCompanyForm] = useState({ name: "" });
+  const [companyOriginal, setCompanyOriginal] = useState("");
 
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [categoryForm, setCategoryForm] = useState({ name: "" });
+  const [categoryOriginal, setCategoryOriginal] = useState("");
 
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
   const [editingStatus, setEditingStatus] = useState<IssueStatus | null>(null);
@@ -406,6 +410,8 @@ export default function SettingsPage() {
     description: "",
     color: "default",
   });
+  /** ค่าตั้งต้นตอนเปิด dialog — แก้ไข = เทาจนกว่าจะแก้ค่าใหม่ (เหมือนแท็บอื่น) */
+  const [statusOriginal, setStatusOriginal] = useState("");
 
   const [priorityDialogOpen, setPriorityDialogOpen] = useState(false);
   const [editingPriority, setEditingPriority] = useState<IssuePriority | null>(null);
@@ -413,10 +419,12 @@ export default function SettingsPage() {
     name: "",
     description: "",
   });
+  const [priorityOriginal, setPriorityOriginal] = useState("");
 
   const [labelDialogOpen, setLabelDialogOpen] = useState(false);
   const [editingLabel, setEditingLabel] = useState<Label | null>(null);
   const [labelForm, setLabelForm] = useState({ name: "", color: "default" });
+  const [labelOriginal, setLabelOriginal] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<{ type: "app" | "company" | "category" | "status" | "priority" | "label"; id: number; name: string } | null>(null);
   const [deleteCheck, setDeleteCheck] = useState<{ canDelete: boolean; issueCount: number; columnCount: number; appCount?: number; userCount?: number } | null>(null);
@@ -647,12 +655,14 @@ export default function SettingsPage() {
 
   function openAddApp() {
     setEditingApp(null);
+    setAppOriginal("");
     setAppForm({ name: "" });
     setAppDialogOpen(true);
   }
 
   function openEditApp(app: App) {
     setEditingApp(app);
+    setAppOriginal(app.name);
     setAppForm({ name: app.name });
     setAppDialogOpen(true);
   }
@@ -736,12 +746,14 @@ export default function SettingsPage() {
 
   function openAddCompany() {
     setEditingCompany(null);
+    setCompanyOriginal("");
     setCompanyForm({ name: "" });
     setCompanyDialogOpen(true);
   }
 
   function openEditCompany(company: Company) {
     setEditingCompany(company);
+    setCompanyOriginal(company.name);
     setCompanyForm({ name: company.name });
     setCompanyDialogOpen(true);
   }
@@ -819,12 +831,14 @@ export default function SettingsPage() {
 
   function openAddCategory() {
     setEditingCategory(null);
+    setCategoryOriginal("");
     setCategoryForm({ name: "" });
     setCategoryDialogOpen(true);
   }
 
   function openEditCategory(category: Category) {
     setEditingCategory(category);
+    setCategoryOriginal(category.name);
     setCategoryForm({ name: category.name });
     setCategoryDialogOpen(true);
   }
@@ -900,12 +914,14 @@ export default function SettingsPage() {
 
   function openAddStatus() {
     setEditingStatus(null);
+    setStatusOriginal("");
     setStatusForm({ name: "", description: "", color: "default" });
     setStatusDialogOpen(true);
   }
 
   function openEditStatus(status: IssueStatus) {
     setEditingStatus(status);
+    setStatusOriginal([status.name, status.description ?? "", status.color ?? "default"].join("|"));
     setStatusForm({
       name: status.name,
       description: status.description ?? "",
@@ -1065,12 +1081,14 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
 
   function openAddPriority() {
     setEditingPriority(null);
+    setPriorityOriginal("");
     setPriorityForm({ name: "", description: "" });
     setPriorityDialogOpen(true);
   }
 
   function openEditPriority(priority: IssuePriority) {
     setEditingPriority(priority);
+    setPriorityOriginal([priority.name, priority.description ?? ""].join("|"));
     setPriorityForm({
       name: priority.name,
       description: priority.description ?? "",
@@ -1150,12 +1168,14 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
 
   function openAddLabel() {
     setEditingLabel(null);
+    setLabelOriginal("");
     setLabelForm({ name: "", color: "default" });
     setLabelDialogOpen(true);
   }
 
   function openEditLabel(label: Label) {
     setEditingLabel(label);
+    setLabelOriginal([label.name, label.color ?? "default"].join("|"));
     setLabelForm({ name: label.name, color: label.color });
     setLabelDialogOpen(true);
   }
@@ -1802,7 +1822,11 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setAppDialogOpen(false)}>{t("cancel")}</Button>
-              <Button variant="contained" onClick={handleSaveApp}>
+              <Button
+                variant="contained"
+                onClick={handleSaveApp}
+                disabled={!appForm.name.trim() || (!!editingApp && appForm.name === appOriginal)}
+              >
                 {t("save")}
               </Button>
             </DialogActions>
@@ -1822,7 +1846,11 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setCompanyDialogOpen(false)}>{t("cancel")}</Button>
-              <Button variant="contained" onClick={handleSaveCompany}>
+              <Button
+                variant="contained"
+                onClick={handleSaveCompany}
+                disabled={!companyForm.name.trim() || (!!editingCompany && companyForm.name === companyOriginal)}
+              >
                 {t("save")}
               </Button>
             </DialogActions>
@@ -1842,7 +1870,11 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setCategoryDialogOpen(false)}>{t("cancel")}</Button>
-              <Button variant="contained" onClick={handleSaveCategory}>
+              <Button
+                variant="contained"
+                onClick={handleSaveCategory}
+                disabled={!categoryForm.name.trim() || (!!editingCategory && categoryForm.name === categoryOriginal)}
+              >
                 {t("save")}
               </Button>
             </DialogActions>
@@ -1881,7 +1913,11 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
               <Button
                 variant="contained"
                 onClick={handleSaveStatus}
-                disabled={!statusForm.name.trim()}
+                disabled={
+                  !statusForm.name.trim() ||
+                  (!!editingStatus &&
+                    [statusForm.name, statusForm.description, statusForm.color].join("|") === statusOriginal)
+                }
               >
                 {t("save")}
               </Button>
@@ -1911,7 +1947,14 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setPriorityDialogOpen(false)}>{t("cancel")}</Button>
-              <Button variant="contained" onClick={handleSavePriority}>
+              <Button
+                variant="contained"
+                onClick={handleSavePriority}
+                disabled={
+                  !priorityForm.name.trim() ||
+                  (!!editingPriority && [priorityForm.name, priorityForm.description].join("|") === priorityOriginal)
+                }
+              >
                 {t("save")}
               </Button>
             </DialogActions>
@@ -1936,7 +1979,14 @@ const result = await apiFetch<{ canDelete: boolean; issueCount: number; columnCo
             </DialogContent>
             <DialogActions>
               <Button onClick={() => setLabelDialogOpen(false)}>{t("cancel")}</Button>
-              <Button variant="contained" onClick={handleSaveLabel}>
+              <Button
+                variant="contained"
+                onClick={handleSaveLabel}
+                disabled={
+                  !labelForm.name.trim() ||
+                  (!!editingLabel && [labelForm.name, labelForm.color].join("|") === labelOriginal)
+                }
+              >
                 {t("save")}
               </Button>
             </DialogActions>

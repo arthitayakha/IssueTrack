@@ -11,7 +11,17 @@ import type { Theme } from "@mui/material/styles";
  */
 export function labelColorValue(color: string | null | undefined, theme: Theme): string {
   const map = theme.custom.labelColors as Record<string, string>;
-  return map[color ?? "default"] ?? color ?? theme.palette.grey[400];
+  // ค่าที่ไม่มีใน map จะ fallback เป็น raw string — แต่ MUI's getLuminance/darken
+  // ยอมรับแค่ hex / rgb() / rgba() / hsl() / hsla() / color(); ค่าอื่น (เช่น
+  // ชื่อสีที่พิมพ์ผิด หรือค่าที่ DB เก็บแบบแปลก ๆ) จะทำให้ทั้งหน้า master-data
+  // พังด้วย "MUI: Unsupported `color`" → กันไว้ที่นี่ให้ได้สีเทากลางเสมอ
+  const raw = (map[color ?? "default"] ?? color ?? theme.palette.grey[400]).trim();
+  const supported =
+    /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(raw) ||
+    /^rgba?\(.+\)$/i.test(raw) ||
+    /^hsla?\(.+\)$/i.test(raw) ||
+    /^color\(.+\)$/i.test(raw);
+  return supported ? raw : theme.palette.grey[400];
 }
 
 /**

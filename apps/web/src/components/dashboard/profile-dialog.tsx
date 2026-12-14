@@ -916,7 +916,11 @@ export default function ProfileDialog({ open, onClose }: ProfileDialogProps) {
             <Button color="inherit" onClick={cancelEdit} disabled={saving}>
               {t("cancel")}
             </Button>
-            <Button variant="contained" onClick={handleSave} disabled={saving}>
+            <Button
+              variant="contained"
+              onClick={handleSave}
+              disabled={saving || !name.trim() || !email.trim() || !dirty}
+            >
               {t("save")}
             </Button>
           </>

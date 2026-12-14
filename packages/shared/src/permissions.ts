@@ -290,9 +290,9 @@ export const ROLE_TEMPLATES: Record<string, readonly Permission[]> = {
 };
 
 export const ROLE_LABELS: Record<string, string> = {
-  admin: "แอดมิน",
-  programmer: "โปรแกรมเมอร์",
-  customer: "ลูกค้า",
+  admin: "admin",
+  programmer: "programmer",
+  customer: "customer",
 };
 
 export const PERMISSION_LABELS: Record<Permission, string> = {

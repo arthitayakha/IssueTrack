@@ -99,6 +99,8 @@ export default function AppFormDialog({
     expiresAt: "",
     maHours: "",
   });
+  /** ค่าตั้งต้นตอนเปิด — แก้ไข = เทาจนกว่าจะแก้ค่าใหม่ (เหมือนฟอร์มอื่น) */
+  const [originalForm, setOriginalForm] = useState("");
   /** inline error under the company dropdown (required — duplicate goes to the banner) */
   const [error, setError] = useState<string | null>(null);
   /** duplicate app×company pair — prominent Alert at the top of the dialog */
@@ -122,12 +124,14 @@ export default function AppFormDialog({
   useEffect(() => {
     if (!open) return;
     const link = record?.link;
-    setForm({
+    const initial = {
       companyId: link?.id ?? 0,
       startedAt: link?.startedAt ?? "",
       expiresAt: link?.expiresAt ?? "",
       maHours: link?.maHours == null ? "" : String(link.maHours),
-    });
+    };
+    setForm(initial);
+    setOriginalForm([initial.companyId, initial.startedAt, initial.expiresAt, initial.maHours].join("|"));
     setSelectedAppId(record?.app.id ?? 0);
     setError(null);
     setDuplicatePair(false);
@@ -384,7 +388,20 @@ export default function AppFormDialog({
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t("cancel")}</Button>
-        <Button variant="contained" onClick={handleSave}>
+        <Button
+          variant="contained"
+          onClick={handleSave}
+          disabled={
+            appsLoading ||
+            companies.length === 0 ||
+            !form.companyId ||
+            !form.maHours.trim() ||
+            !form.startedAt ||
+            !form.expiresAt ||
+            (!!record &&
+              [form.companyId, form.startedAt, form.expiresAt, form.maHours].join("|") === originalForm)
+          }
+        >
           {t("save")}
         </Button>
       </DialogActions>
