@@ -2193,7 +2193,9 @@ function IssueDetailDialog({
   /** ไม่มีแท็บประวัติ → บังคับโชว์ความคิดเห็นแม้ caller ส่ง initialTab="history" มา */
   const effectiveTab = canViewHistory ? tab : "comments";
   const canEditIssue = !readOnly && can("issue.all.update");
-  const canSetPriority = can("priority.view") && canEditIssue;
+  // ความสำคัญเป็นส่วนหนึ่งของการแก้การ์ด — ใครแก้การ์ดได้ต้องเห็น dropdown
+  // แบบเดียวกับ admin (ไม่ไปพึ่ง `priority.view` ที่ถูก revoke จาก staff role)
+  const canSetPriority = canEditIssue;
   // Status moves need `issue.all.update` only — the status list arrives with
   // the board payload (`status.view` is revoked for staff roles on purpose).
   const canSetStatus = canEditIssue;
@@ -2635,6 +2637,11 @@ function IssueDetailDialog({
   const member = draftProgrammerId
     ? programmers.find((u) => Number(u.id) === draftProgrammerId) ?? null
     : null;
+  // `fetchMembers()` runs only with `issue.assign`, so viewers without that
+  // permission have an empty `programmers` list. The issue payload already
+  // carries the assignee's name — fall back to it so the read-only branch
+  // shows the real assignee instead of a fake "รอมอบหมาย".
+  const assigneeName = member?.name ?? current?.programmerName ?? null;
   const visibleProgrammers = programmers.filter(
     (u) =>
       u.id !== member?.id &&
@@ -3000,19 +3007,24 @@ function IssueDetailDialog({
                 </Box>
               ) : (
                 <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, mt: 0.5 }}>
+                  {/* คนที่ไม่มี `issue.assign` ไม่โหลด members (`fetchMembers`
+                      ถูก gate ไว้) → `member` เป็น null แม้ว่างานถูกมอบหมายแล้ว
+                      ให้ใช้ชื่อที่ API ส่งมากับการ์ด (`programmerName`) เป็น
+                      fallback — ไม่ยิง request เพิ่ม และไม่โชว์ "รอมอบหมาย"
+                      ปลอม ๆ เหมือนยังไม่มีคนรับ */}
                   <Avatar
                     sx={{
                       width: 28,
                       height: 28,
                       fontSize: "0.75rem",
                       fontWeight: 700,
-                      bgcolor: member ? "primary.main" : theme.palette.grey[300],
-                      color: member ? "primary.contrastText" : theme.palette.grey[600],
+                      bgcolor: assigneeName ? "primary.main" : theme.palette.grey[300],
+                      color: assigneeName ? "primary.contrastText" : theme.palette.grey[600],
                     }}
                   >
-                    {member ? member.name.charAt(0).toUpperCase() : <PersonIcon sx={{ fontSize: 15 }} />}
+                    {assigneeName ? assigneeName.charAt(0).toUpperCase() : <PersonIcon sx={{ fontSize: 15 }} />}
                   </Avatar>
-                  <Typography variant="body2">{member?.name ?? t("detail.unassigned")}</Typography>
+                  <Typography variant="body2">{assigneeName ?? t("detail.unassigned")}</Typography>
                 </Box>
               )}
             </Grid>
