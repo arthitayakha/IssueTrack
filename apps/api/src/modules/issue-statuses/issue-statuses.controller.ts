@@ -28,20 +28,23 @@ export class IssueStatusesController {
     return this.issueStatuses.findAll(normalizePagination(query));
   }
 
+  // ANY-of: `status.*` เปิดหน้า /master-data แท็บสถานะ, `board.column.*` เปิด
+  // การจัดการคอลัมน์บนบอร์ด — ติ๊กในตารางตำแหน่งต้องมีผลจริงทั้งสองหน้า
+  // (RolesGuard ตรวจ OR อยู่แล้ว) — ดู permissions.ts / boards/page.tsx
   @Post()
-  @Permissions("status.create")
+  @Permissions("status.create", "board.column.create")
   create(@Body() body: CreateIssueStatusDto) {
     return this.issueStatuses.create(body);
   }
 
   @Patch("reorder")
-  @Permissions("status.update")
+  @Permissions("status.update", "board.column.update")
   reorder(@Body() body: ReorderStatusesDto) {
     return this.issueStatuses.reorder(body.items);
   }
 
   @Patch(":id")
-  @Permissions("status.update")
+  @Permissions("status.update", "board.column.update")
   update(
     @Param("id", ParseIntPipe) id: number,
     @Body() body: UpdateIssueStatusDto,
@@ -50,7 +53,7 @@ export class IssueStatusesController {
   }
 
   @Patch(":id/active")
-  @Permissions("status.update")
+  @Permissions("status.update", "board.column.update")
   updateActive(
     @Param("id", ParseIntPipe) id: number,
     @Body() body: IsActiveDto,
@@ -59,13 +62,13 @@ export class IssueStatusesController {
   }
 
   @Get(":id/check")
-  @Permissions("status.delete")
+  @Permissions("status.delete", "board.column.delete")
   check(@Param("id", ParseIntPipe) id: number) {
     return this.issueStatuses.check(id);
   }
 
   @Delete(":id")
-  @Permissions("status.delete")
+  @Permissions("status.delete", "board.column.delete")
   remove(@Param("id", ParseIntPipe) id: number) {
     return this.issueStatuses.remove(id);
   }

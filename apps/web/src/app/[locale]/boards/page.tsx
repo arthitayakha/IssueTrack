@@ -4414,6 +4414,7 @@ function KanbanView({
   selectedReporterIds,
   searchQuery,
   canManage,
+  canCreateColumn,
   canEdit,
   canDelete,
   canUnlockIssue,
@@ -4452,6 +4453,7 @@ function KanbanView({
   selectedReporterIds: string[];
   searchQuery: string;
   canManage: boolean;
+  canCreateColumn: boolean;
   canEdit: boolean;
   canDelete: boolean;
   canUnlockIssue: boolean;
@@ -5074,6 +5076,7 @@ function KanbanView({
   };
 
   const handleAddColumn = async (name: string, description: string) => {
+    if (!canCreateColumn) return;
     try {
       await createStatus(name, description);
       setAddColumnOpen(false);
@@ -5242,7 +5245,7 @@ function KanbanView({
             ) : null}
           </DragOverlay>
         </DndContext>
-        {canManage && (
+        {canCreateColumn && (
           <Box>
             {addColumnOpen ? (
               <AddColumnInline
@@ -7010,6 +7013,10 @@ function BoardsPageInner() {
   const canEdit = can("issue.all.update");
   const canDelete = can("issue.delete");
   const canAssign = can("issue.assign");
+  // "เพิ่มคอลัมน์" บนบอร์ด = สร้าง status — คุมด้วย code ของบอร์ดเอง
+  // (`board.column.create`) ให้ตรงกับติ๊กในตารางตำแหน่ง ไม่ใช่ canManage
+  // (issue.*) ที่เคยทำให้ปลดติ๊กแล้วปุ่มยังโชว์อยู่
+  const canCreateColumn = can("board.column.create");
   // unlocking a card needs the permission *and* an active `issue.unlock`
   // rule: without one, a locked status stays sealed and admins release
   // cards by pausing the lock rule in the ระบบอัตโนมัติ tab of /master-data
@@ -7683,6 +7690,7 @@ function BoardsPageInner() {
                 selectedReporterIds={selectedReporterIds}
                 searchQuery={searchQuery}
                 canManage={canManage}
+                canCreateColumn={canCreateColumn}
                 canEdit={canEdit}
                 canDelete={canDelete}
                 canUnlockIssue={canUnlockIssue}
