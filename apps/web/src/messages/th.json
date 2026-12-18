@@ -383,6 +383,8 @@
       "createLabel": "สร้ายป้ายใหม่",
       "newLabelName": "ชื่อป้ายใหม่",
       "createAndApplyLabel": "สร้างและใส่ป้าย",
+      "back": "ย้อนกลับ",
+      "createLabelTitle": "สร้างป้ายใหม่",
       "time": {
         "title": "เวลา",
         "running": "กำลังวิ่ง",

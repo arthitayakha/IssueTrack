@@ -86,6 +86,7 @@ import ViewKanbanIcon from "@mui/icons-material/ViewKanban";
 import TableChartIcon from "@mui/icons-material/TableChart";
 import FolderIcon from "@mui/icons-material/Folder";
 import AddIcon from "@mui/icons-material/Add";
+import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import EditIcon from "@mui/icons-material/Edit";
 import HistoryIcon from "@mui/icons-material/History";
 import MoreHorizIcon from "@mui/icons-material/MoreHoriz";
@@ -2199,9 +2200,15 @@ function IssueDetailDialog({
   // Status moves need `issue.all.update` only — the status list arrives with
   // the board payload (`status.view` is revoked for staff roles on purpose).
   const canSetStatus = canEditIssue;
-  const canSetLabels = can("label.view") && canEditIssue;
-  const canCreateLabel = can("label.create");
-  const canEditLabel = can("label.update");
+  // ป้ายกำกับเป็นส่วนหนึ่งของการแก้การ์ด — ใครแก้การ์ดได้ (รวม programmer)
+  // ต้องเพิ่ม/ลบป้ายได้ ไม่ไปพึ่ง `label.view` ที่ถูก revoke จาก staff role
+  // (GET /labels เป็น @Public() และ PUT /issues/:id กันด้วย issue.all.update
+  //  / issue.own.update อยู่แล้ว)
+  const canSetLabels = canEditIssue;
+  // สร้าง/แก้ป้ายจากในป๊อปอัพการ์ด = สิทธิ์ของคนแก้การ์ด (programmer ก็ต้องได้)
+  // — OR กับ `label.*` ของหน้า /labels (API รับทั้งคู่แล้วใน LabelsController)
+  const canCreateLabel = can("label.create") || canEditIssue;
+  const canEditLabel = can("label.update") || canEditIssue;
   // the assignee controls are inline edit controls, not just display —
   // respect read-only so a locked card stays truly view-only
   const canAssign = can("issue.assign") && !readOnly;
@@ -3489,110 +3496,136 @@ function IssueDetailDialog({
             transformOrigin={{ vertical: "top", horizontal: "left" }}
             PaperProps={{ sx: { ...pillPaperSx(theme), width: 300, p: 1.5, display: "flex", flexDirection: "column", gap: 1 } }}
           >
-            <TextField
-              size="small"
-              placeholder={t("detail.searchLabels")}
-              value={labelSearch}
-              onChange={(e) => setLabelSearch(e.target.value)}
-              autoFocus
-            />
-            <Box
-              sx={{
-                maxHeight: 220,
-                overflowY: "auto",
-                scrollbarWidth: "none",
-                "&::-webkit-scrollbar": { display: "none" },
-                display: "flex",
-                flexDirection: "column",
-                gap: 0.25,
-              }}
-            >
-              {visibleLabels.length === 0 ? (
-                <Typography variant="caption" color="text.secondary">{t("detail.noLabelsFound")}</Typography>
-              ) : (
-                visibleLabels.map((l) => (
-                  <Box
-                    key={l.id}
-                    onClick={() => handleToggleLabel(l.id)}
-                    sx={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 0.75,
-                      p: 0.5,
-                      borderRadius: 1,
-                      cursor: saving ? "default" : "pointer",
-                      "&:hover": { bgcolor: "grey.100" },
-                    }}
-                  >
-                    <Checkbox
-                      size="small"
-                      checked={selectedLabelIds.includes(l.id)}
-                      disabled={saving}
-                      onChange={() => handleToggleLabel(l.id)}
-                      onClick={(e) => e.stopPropagation()}
-                    />
-                    <Chip
-                      label={l.name}
-                      size="small"
-                      sx={{
-                        ...labelChipSx(labelColorById.get(l.id) ?? l.color, theme),
-                        flex: 1,
-                      }}
-                    />
-                    {canEditLabel && (
-                      <IconButton
-                        size="small"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingLabel(l);
-                        }}
-                      >
-                        <EditIcon sx={{ fontSize: 14 }} />
-                      </IconButton>
-                    )}
-                  </Box>
-                ))
-              )}
-            </Box>
-            {canCreateLabel &&
-              (creatingLabel ? (
-                <Box sx={{ borderTop: "1px solid", borderColor: "divider", pt: 1, display: "flex", flexDirection: "column", gap: 1 }}>
-                  <TextField
+            {creatingLabel ? (
+              <>
+                {/* วิวสร้างป้าย — breadcrumb แบบเดียวกับหน้าแก้ไขผู้ติดต่อ:
+                    ปุ่ม "ย้อนกลับ" อยู่ที่หัว แยกจากปุ่มในฟอร์ม (ไม่ต่อท้าย) */}
+                <Box
+                  sx={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 1.5,
+                    borderBottom: 1,
+                    borderColor: "divider",
+                    pb: 1,
+                  }}
+                >
+                  <Button
                     size="small"
-                    placeholder={t("detail.newLabelName")}
-                    value={newLabelName}
-                    onChange={(e) => setNewLabelName(e.target.value)}
-                    fullWidth
-                  />
-                  <ColorPicker
-                    value={newLabelColor}
-                    onChange={(color) => setNewLabelColor(color)}
-                    previewName={newLabelName}
-                  />
-                  <Box sx={{ display: "flex", gap: 1 }}>
-                    <Button
-                      size="small"
-                      variant="contained"
-                      disabled={!newLabelName.trim() || saving}
-                      onClick={handleCreateLabel}
-                    >
-                      {t("detail.createAndApplyLabel")}
-                    </Button>
-                    <Button size="small" disabled={saving} onClick={() => setCreatingLabel(false)}>
-                      {t("cancel")}
-                    </Button>
-                  </Box>
+                    variant="text"
+                    startIcon={<ArrowBackIcon fontSize="small" />}
+                    disabled={saving}
+                    onClick={() => setCreatingLabel(false)}
+                    sx={{ textTransform: "none", px: 0.5 }}
+                  >
+                    {t("detail.back")}
+                  </Button>
+                  <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1, minWidth: 0 }}>
+                    {t("detail.createLabelTitle")}
+                  </Typography>
                 </Box>
-              ) : (
+                <TextField
+                  size="small"
+                  placeholder={t("detail.newLabelName")}
+                  value={newLabelName}
+                  onChange={(e) => setNewLabelName(e.target.value)}
+                  fullWidth
+                  autoFocus
+                />
+                <ColorPicker
+                  value={newLabelColor}
+                  onChange={(color) => setNewLabelColor(color)}
+                  previewName={newLabelName}
+                />
                 <Button
                   size="small"
-                  startIcon={<AddIcon />}
-                  onClick={() => setCreatingLabel(true)}
-                  sx={{ borderTop: "1px solid", borderColor: "divider", borderRadius: 0, justifyContent: "flex-start" }}
+                  variant="contained"
+                  disabled={!newLabelName.trim() || saving}
+                  onClick={handleCreateLabel}
+                  sx={{ alignSelf: "flex-start" }}
                 >
-                  {t("detail.createLabel")}
+                  {t("detail.createAndApplyLabel")}
                 </Button>
-              ))}
+              </>
+            ) : (
+              <>
+                <TextField
+                  size="small"
+                  placeholder={t("detail.searchLabels")}
+                  value={labelSearch}
+                  onChange={(e) => setLabelSearch(e.target.value)}
+                  autoFocus
+                />
+                <Box
+                  sx={{
+                    maxHeight: 220,
+                    overflowY: "auto",
+                    scrollbarWidth: "none",
+                    "&::-webkit-scrollbar": { display: "none" },
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 0.25,
+                  }}
+                >
+                  {visibleLabels.length === 0 ? (
+                    <Typography variant="caption" color="text.secondary">{t("detail.noLabelsFound")}</Typography>
+                  ) : (
+                    visibleLabels.map((l) => (
+                      <Box
+                        key={l.id}
+                        onClick={() => handleToggleLabel(l.id)}
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 0.75,
+                          p: 0.5,
+                          borderRadius: 1,
+                          cursor: saving ? "default" : "pointer",
+                          "&:hover": { bgcolor: "grey.100" },
+                        }}
+                      >
+                        <Checkbox
+                          size="small"
+                          checked={selectedLabelIds.includes(l.id)}
+                          disabled={saving}
+                          onChange={() => handleToggleLabel(l.id)}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                        <Chip
+                          label={l.name}
+                          size="small"
+                          sx={{
+                            ...labelChipSx(labelColorById.get(l.id) ?? l.color, theme),
+                            flex: 1,
+                          }}
+                        />
+                        {canEditLabel && (
+                          <IconButton
+                            size="small"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingLabel(l);
+                            }}
+                          >
+                            <EditIcon sx={{ fontSize: 14 }} />
+                          </IconButton>
+                        )}
+                      </Box>
+                    ))
+                  )}
+                </Box>
+                {canCreateLabel && (
+                  <Button
+                    size="small"
+                    startIcon={<AddIcon />}
+                    onClick={() => setCreatingLabel(true)}
+                    sx={{ borderTop: "1px solid", borderColor: "divider", borderRadius: 0, justifyContent: "flex-start" }}
+                  >
+                    {t("detail.createLabel")}
+                  </Button>
+                )}
+              </>
+            )}
           </Popover>
           <Popover
             open={Boolean(memberAnchor)}

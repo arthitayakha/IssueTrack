@@ -383,6 +383,8 @@
       "createLabel": "Create new label",
       "newLabelName": "New label name",
       "createAndApplyLabel": "Create & apply",
+      "back": "Back",
+      "createLabelTitle": "Create new label",
       "time": {
         "title": "Time",
         "running": "Running",
